@@ -29,7 +29,7 @@ verified-by: 代码-文档对齐审计 —— 29 条路由（27 业务 + 2 探�
 
 | 方法 | 路径 | 用途 |
 |---|---|---|
-| GET | `/datasets/resolve?universe=&index_code=&from=&to=&freq=&adjustment=&as_of=` | 解析票池 + 窗口 + 频率 + 复权口径 + 可见时点 ⇒ `{dataset_hash, metadata, pit_eligible}`（`metadata` 回显六分量；`pit_eligible` = 票池能否按 `as_of` 可还原地重建：显式 `symbols` 为 `true`，指数/别名（当前只有成分快照）为 `false`，见 `db-schema.md` §9.6） |
+| GET | `/datasets/resolve?universe=&index_code=&from=&to=&freq=&adjustment=&as_of=` | 解析票池 + 窗口 + 频率 + 复权口径 + 可见时点 ⇒ `{dataset_hash, metadata, pit_eligible}`（`metadata` 回显六分量；`pit_eligible` = 票池能否按 `as_of` 可还原地重建：显式 `symbols` 为 `true`，指数/别名（当前只有成分快照）为 `false`，见 `db-schema.md` §9.6）。`metadata.data_version` 的形状与稳定性语义见 `dataflow.md` §2「数据版本」：`<freq>:<水位>+n=<全表行数>#c=<16hex 内容指纹>` |
 | GET | `/datasets/{hash}` | 按 hash 取数据（同一 hash 两次结果必须**字节一致**） |
 | POST | `/ingest/points` | **写面**：投送一批**已归一**的点位（`{data_type, points[]}`）⇒ 闸门 + 去重 + A 集门 + 内容比对落库；返回 `{data_type, received, persisted, skipped}` |
 | POST | `/api/ingest/raw` | **证据写面（单写者）**：`{source, dataset, key, as_of?, payload, content_hash?}` ⇒ 脱敏 → 规范化 → sha256 → `ingest.raw`；201 返回完整 `RawIngest`（含 `content_hash`）。同 hash 同内容幂等，同 hash 异内容 500 |
@@ -115,6 +115,8 @@ verified-by: 代码-文档对齐审计 —— 29 条路由（27 业务 + 2 探�
 > - **G3 只读兼容面（2026-11-10）**：上述 6 条已实现（`internal/httpapi/legacy_read.go` + `serving.LegacyReader` + `internal/store/reference.go`）。它们只按表读、按 core 旧字段名编码，**不带 `as_of`/`dataset_hash` 语义**，也不参与快照哈希——任何新调用方都该用 `/datasets/*`。**这组端点是主任裁决对 K1（2026-11-08 补裁 #11「本仓不补齐 core 的 5 条旧读面」）字面口径的推翻**，追认状态见 `docs/TASKS.md` SVC-DATA-G3 施工记录。**归属裁决（2026-11-12）**：`GET /fundamental/{symbol}` 已删除——`stock_fundamentals` 的 DDL/写者/读者都在 core（`pkg/storage/postgres.go`），本仓不补空表、不冒充读面；基本面读面是 core 的 `GET /api/fundamental/{symbol}`（空态 404 `fundamental_not_found`，缺表由 core `/readyz` 暴露）。
 
 > **`as_of` 与 `adjustment` 为什么必须在参数里**：前者是第二道防前视的输入（aggregator 按 `visible_at <= as_of` 过滤，定义权在本仓，见对表 L2）；后者由**请求方（core）给**、本仓只按参数取数并回算 hash——本仓**不读** `backtest_adjustment_anchors`（owner = core 回测域），否则 hash 口径两处各自算一遍（对表 L3）。
+
+> **`data_version` 稳定性（2026-11-30，DATA-V2-DATA-VERSION-SEMANTICS）**：`metadata.data_version` = 批次坐标 + 内容指纹（`<freq>:<水位>+n=<全表行数>#c=<16hex>`）。同批数据两次 resolve 同值；改一行行情或票池变化 ⇒ 必变；查询时刻 / 日切不进版本。算法唯一实现是 `internal/serving/version.go` 的 `composeDataVersion` / `ParseDataVersion`，语义见 `dataflow.md` §2「数据版本」。core 把它填进 `dataset_snapshot_hash` 后「同 hash ⇒ 同数据版本」才成立；形状不匹配的旧值按「未登记」处理（导出面显式标注，不据此做重放判定）。
 
 > **鉴权策略表（2026-10-25，裁-15 + H4 ②）**：
 > - **本仓实际路由**（`servedPolicy`）：`GET /healthz`、`GET /readyz` = Public；`GET /datasets/resolve`、`GET /datasets/{hash}` = `service`（裁-17）+ viewer / trader / admin；**`POST /ingest/points` = 只 `service` + `admin`**。写面不放 `viewer`/`trader`，也不 Public：读档位与写档位混在同一档里，将来给写面收紧就说不清是谁在什么时候为什么放开的。`admin` 之所以必须在：core 的 `pkg/auth` 角色集今天仍是 {viewer, trader, admin}，`service` 要能签发是 QT-71 的活——不开 `admin` 这条腿今天就不可用（代价与订正条件见 ADR-0006「代价」节）。**G3（2026-11-10）**：5 条只读兼容 GET = `service` + viewer / trader / admin；`POST /api/v1/ohlcv/bulk` = any-authenticated（只读 POST，沿用 REV-17 口径，匿名仍拒）。**X1c 作业层（2026-11-10）**：`GET /api/sync/jobs`、`GET /api/sync/jobs/{id}`、`GET /api/sync/schedules` = `service` + viewer / trader / admin；`POST /api/sync/jobs`、`{id}/cancel`、`{id}/retry`、`schedules/{id}/run` = trader | admin；`POST /api/sync/schedules`、`PUT`、`DELETE`、`{id}/toggle` = admin（沿用 REV-17「排程管理 admin、其余变更 trader」的档位，迁移不重拍）。

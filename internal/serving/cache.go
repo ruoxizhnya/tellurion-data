@@ -36,11 +36,17 @@ func NewCache() *Cache {
 // Store 落一个快照并返回可交付的 Dataset。同 hash 重复写入是幂等的；
 // 同 hash 不同内容 / 不同 metadata（例如 `as_of` 不同）⇒ ErrSnapshotMismatch。
 func (c *Cache) Store(hash string, metadata Metadata, calendar []time.Time, bars map[string][]market.OHLCV) (Dataset, error) {
-	if err := metadata.validateEcho(calendar); err != nil {
-		return Dataset{}, err
-	}
 	_, digest, err := encodeBars(bars)
 	if err != nil {
+		return Dataset{}, err
+	}
+	return c.store(hash, metadata, calendar, bars, digest)
+}
+
+// store 是 Store 的带 digest 版本：aggregator 已经为 data_version 算过一次
+// 内容指纹，不再为落缓存重复做一次整批 JSON 编码。
+func (c *Cache) store(hash string, metadata Metadata, calendar []time.Time, bars map[string][]market.OHLCV, digest string) (Dataset, error) {
+	if err := metadata.validateEcho(calendar); err != nil {
 		return Dataset{}, err
 	}
 	entry := &cacheEntry{

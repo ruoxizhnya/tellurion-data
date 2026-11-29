@@ -3,6 +3,7 @@ package serving
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -126,7 +127,7 @@ func newHarness(t *testing.T) *harness {
 	h := &harness{
 		uni:   &fakeUniverse{symbols: []string{"600000.SH"}},
 		cal:   &fakeCalendar{days: []time.Time{utcDay(2026, 10, 22), utcDay(2026, 10, 23)}},
-		ver:   &fakeVersion{version: "batch-2026-10-22"},
+		ver:   &fakeVersion{version: "1d:2026-10-22+n=2"},
 		bars:  &fakeBars{bars: []market.OHLCV{dailyBar("600000.SH", utcDay(2026, 10, 22), 10)}},
 		cache: NewCache(),
 	}
@@ -172,7 +173,9 @@ func TestResolve_IsDeterministicAndEchoesMetadata(t *testing.T) {
 	require.True(t, meta.WindowStart.Equal(req.From))
 	require.True(t, meta.WindowEnd.Equal(req.To))
 	require.Equal(t, "1d", meta.Frequency)
-	require.Equal(t, "batch-2026-10-22", meta.DataVersion)
+	require.True(t, strings.HasPrefix(meta.DataVersion, "1d:2026-10-22+n=2#c="),
+		"data_version = 批次坐标 + 内容指纹（DATA-V2-DATA-VERSION-SEMANTICS），实为 %s", meta.DataVersion)
+	require.True(t, IsRegisteredDataVersion(meta.DataVersion))
 	require.Equal(t, contracts.CalendarHash(h.cal.days), meta.CalendarHash)
 	require.Equal(t, "qfq", meta.AdjustmentBasis)
 	require.True(t, meta.AsOf.Equal(req.AsOf))

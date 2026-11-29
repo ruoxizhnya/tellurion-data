@@ -35,6 +35,7 @@
 | DATA-CI-GATES | CI 起 PG 16 + 覆盖率门（库侧 24 条 SKIP→PASS；实测 58.9% → 门 54%） | 2026-11-13 | 见本条 | [施工记录](#DATA-CI-GATES) |
 | DATA-ROUTE-COUNT-CLARIFY | 路由计数口径统一：29 = 业务 27 + 探针 2 | 2026-11-13 | 见本条 | [施工记录](#DATA-ROUTE-COUNT-CLARIFY) |
 | DATA-REFDATA-JOB-WRITE | 参考数据作业级写入：约束核对 + 退市覆盖收口 | 2026-11-12 | `8c59035`、`1a6f03c` | [原文](#DATA-REFDATA-JOB-WRITE) |
+| DATA-V2-DATA-VERSION-SEMANTICS | `data_version` 语义：批次坐标 + 内容指纹（同批同值 / 改一行即变 / 非时钟派生） | 2026-11-30 | 见本条 | [施工记录](#DATA-V2-DATA-VERSION-SEMANTICS) |
 
 ---
 
@@ -1061,3 +1062,29 @@
 2. 「仍 ⏸ 的原因是没有消费者」⇒ **不成立**。消费者是 core：`tellurion:cmd/analysis/main.go:86-112`（启动期 `engine.SetListingWindows`）与 `:151-155`（walk-forward 窗口引擎），偏差标记读面 `tellurion:cmd/analysis/handlers_listing_status.go`。
 3. ⑤ 验收口径已过时：agent 偏差维客户端已于 2026-11-11 主动删除（`tellurion-agent:0eaed19`），属**设计变更**而非「没有消费者」；判据改为「core 消费 + 端点契约测试」。
 4. 仍缺的是 core 侧「一次真实 run 里退市票确实进池」的整链证据，已另立 `tellurion:CORE-V2-P1C-DELISTED-UNIVERSE`，不在本仓。
+
+---
+
+## 2026-11-30 v2 施工收口
+
+<a id="DATA-V2-DATA-VERSION-SEMANTICS"></a>
+### DATA-V2-DATA-VERSION-SEMANTICS · 定义 `data_version` 语义并测「改一行则变」 [P1] ✅ 2026-11-30
+
+> 档 5（v2 门禁前置）· 来源：v2 目标 §5.1（hash 标识输入）+ ODR-075 D2 · 依赖：无（前置单，core 的 C-2 施工等它）
+
+- **① 目标**：把 `/datasets/resolve` 已返回的 `metadata.data_version`（形如 `1d:2025-12-31+n=9780`）从「一个值」变成「一个**有定义、可复算、稳定**的坐标」，使 core 把它填进 `dataset_snapshot_hash` 后「同 hash ⇒ 同数据版本」成立。
+- **② 上下文（实测）**：`internal/serving/aggregator.go:138-149` 已把该值直接填进 `contracts.DatasetSnapshotInput.DataVersion` 并参与 data 侧 `dataset_hash`；但语义未成文（内容派生？日切水位？`n=` 是什么？），也没有「内容变则值变」的测试。core 侧同期留空，导致两侧 hash 必然不一致。
+- **③ 要求**：① 定义语义：**由数据内容 / 批次派生**（不是查询时刻、不是日切时间戳），同数据两次查询同值；② 明确分段含义（频率 / 水位日期 / `n=` 的计数口径）；③ 补两条测试：同数据两次 resolve 同值；改一行行情或票池变化 ⇒ 值变；④ 写进 `docs/dataflow.md` 或 API 语义段，并与 core 的填写口径对齐（缺失时 core 标「未登记」）。
+- **④ 约束与非目标**：不改路由形状、不改 `DatasetSnapshotInput`；**不做** hash 计算与编码（归 contracts / core）。
+- **⑤ 验收**（可机械执行）：① `go test ./internal/serving -run 'TestDataVersion_StableAcrossResolves|TestDataVersion_ChangesOnRowEdit|TestDataVersion_ChangesOnUniverseEdit' -count=1` PASS（同数据两次同值；改一行 ⇒ 变；票池变 ⇒ 变）；② `go test ./internal/serving -run TestDataVersion_NotTimeDerived -count=1` PASS（把时钟推进 1 天、数据不变 ⇒ 值不变）；③ 语义写进 `docs/dataflow.md`（或 API 语义段）并被 `docs/api-schema.md` 引用；④ 破坏验证：把 version 实现临时换成 `time.Now()` / 日切日期 ⇒ ① 的「稳定」与 ② 红。
+- **⑥ 边界**：语义、稳定性和本仓测试在本仓；hash 编码归 `tellurion-contracts`，填空与护栏归 `tellurion`（`CORE-V2-P1A-REPLAY-BITWISE`）。
+
+**施工记录（2026-11-30）**：
+
+- **语义落地（形状）**：`data_version = <频率>:<水位日期>+n=<全表行数>#c=<16hex>`。前三段仍是 `store.DataVersion` 的批次坐标（`MAX(时间列)` + `COUNT(*)`，空表返回空串由 `ErrEmptyDataVersion` 拒收）；第四段是**内容指纹** = sha256(解析后票池 + `Dataset.Digest` 同源的 bars 确定性编码) 前 16 位十六进制，唯一实现 `internal/serving/version.go`（`composeDataVersion` / `ParseDataVersion` / `IsRegisteredDataVersion`）。
+- **接线**：`Aggregator.Resolve` 在 `groupBySymbol` 之后算一次 `encodeBars` → 同一份 digest 既进 `data_version` 又落缓存（`Cache.store` 新增带 digest 的内部入口，避免整批 JSON 编码两次）。
+- **判据**：`TestDataVersion_StableAcrossResolves`（同数据两次同值，间隔 5ms）、`TestDataVersion_ChangesOnRowEdit`（只改一行 close）、`TestDataVersion_ChangesOnUniverseEdit`（加一只票）、`TestDataVersion_NotTimeDerived`（期望值在测试内独立算出，不回调被断言的实现；并断言不含当日日切日期）。`TestParseDataVersion` 钉住登记形状（含分钟水位带 `+08`、大小写、缺段等 10 条）。
+- **破坏验证（真做真还原）**：① `composeDataVersion` 临时换成 `sha256(time.Now().UnixNano())` ⇒ 四条用例全红；② 换成日切日期（`time.Now().UTC().Format("20060102")` 的哈希）⇒ `ChangesOnRowEdit` / `ChangesOnUniverseEdit` / `NotTimeDerived` 红（`StableAcrossResolves` 在同一天内按构造无法区分日切，已如实登记）；逐字节还原后四条全绿。
+- **文档**：`docs/dataflow.md` §2 新增「数据版本 `data_version`」节 + 不变量 12；`docs/api-schema.md` §1 路由行与该节末补引用（语义只在 dataflow 一处成文，api-schema 只指路不重述）。
+
+

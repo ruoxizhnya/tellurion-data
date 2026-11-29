@@ -135,6 +135,14 @@ func (a *Aggregator) Resolve(ctx context.Context, req ResolveRequest) (ResolveRe
 		return ResolveResult{}, err
 	}
 
+	// 内容指纹只算一次：它既是 data_version 的第四段，也是缓存条目与
+	// `Dataset.Digest` 的指纹（同源，不再各自编码一遍）。
+	_, digest, err := encodeBars(grouped)
+	if err != nil {
+		return ResolveResult{}, err
+	}
+	version = composeDataVersion(version, symbols, digest)
+
 	meta := Metadata{
 		Universe:        symbols,
 		UniverseHash:    contracts.UniverseHash(symbols),
@@ -148,7 +156,7 @@ func (a *Aggregator) Resolve(ctx context.Context, req ResolveRequest) (ResolveRe
 	}
 	hash := meta.snapshotInput(calendar).Hash()
 
-	dataset, err := a.cache.Store(hash, meta, calendar, grouped)
+	dataset, err := a.cache.store(hash, meta, calendar, grouped, digest)
 	if err != nil {
 		return ResolveResult{}, err
 	}

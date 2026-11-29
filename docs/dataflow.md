@@ -90,7 +90,33 @@ core（回测/实盘）   analytics（基准/归因）   strategy（资产）   
 
 **为什么不能按窗口算**：qfq 基准随窗口漂移会让「同参回测」的结果取决于数据是分几次、按什么窗口拉进来的；且 `ON CONFLICT DO NOTHING` 下想对齐旧行必须先手工删行。两者都违背「数据面唯一写者、可审计」。
 
-## 3. 失败模式（每一处 fail-closed 都要能指名）
+### 数据版本 `data_version`（DATA-V2-DATA-VERSION-SEMANTICS，2026-11-30）
+
+`/datasets/resolve` 回显的 `metadata.data_version` 是**数据内容的坐标**，不是查询时刻：
+
+```
+<频率>:<水位日期>+n=<行数>#c=<内容指纹>
+例：1d:2025-12-31+n=9780#c=3f9a1c0d7b2e4a68
+```
+
+| 分段 | 来源 / 口径 | 说明 |
+|---|---|---|
+| `<频率>` | `store.versionSource` | `1d` 读日线表；`1m` 读分钟表；`15m` 不物化，按 1m 表取（与取数口径同一处映射） |
+| `<水位日期>` | `MAX(时间列)` | 该频率表的批次水位；**空表返回空串**，由 aggregator 以 409 `empty_data_version` 拒收，不编造 `1d:0` |
+| `+n=<行数>` | `COUNT(*)` | **该频率表全表行数**，不是本次窗口 / 票池的行数。补历史不改水位时它仍会变，是批次规模坐标 |
+| `#c=<16hex>` | `internal/serving/version.go` | 内容指纹 = sha256(解析后票池 + 数据集确定性编码 digest) 前 16 位，与 `Dataset.Digest` 同源 |
+
+三条硬语义（用例 `TestDataVersion_*` 钉住）：
+
+1. **内容 / 批次派生**：同一批数据两次 resolve 同值；改一行行情（价格订正）或票池变化 ⇒ 值必变；
+2. **可复算**：`data_version` 可由「批次坐标 + 内容指纹」离线复算，算法唯一实现是 `composeDataVersion` / `ParseDataVersion`；
+3. **不是时钟派生**：查询时刻、日切日期都不进版本——否则同一份数据在两天里算出两个身份，`dataset_snapshot_hash` 会全量失效。
+
+> 为什么内容指纹必须进版本：`dataset_snapshot_hash` 的六分量里只有 `data_version` 能承载「同一批次内改了一行」。只用水位 + 行数时，价格订正既不挪水位也不改行数 ⇒ 同 hash 指向不同内容。代价如实登记：`COUNT(*)` 是 run 前一次的全表扫描，不在逐 bar 路径上（§2 红线）。
+>
+> 「已登记 / 未登记」的唯一判据是 `ParseDataVersion` 的形状匹配。旧值、供应商批次号等未登记版本**不进**一致性判定，导出面会显式标注（见下文「只读研究快照导出」）。
+
+
 
 | 失败点 | 症状 | 兜底 |
 |---|---|---|
@@ -123,6 +149,7 @@ core（回测/实盘）   analytics（基准/归因）   strategy（资产）   
 9. **可见时刻与入库时刻只由本仓推导**：`visible_at` 来自声明锚点（`GatePoints`），`ingest_time` 来自本进程时钟；投送面上没有这两个字段。
 10. **两条入口共用一条写侧链**：HTTP 投点（`assembly.Write`）与作业管线（`assembly.Pipeline`）对同一批数据必须产出逐字段相同的 `store.Point`（用例 `TestWriteAndPipelineAgreeOnTheSameBatch`）——分叉就是本仓内部复活两个真相。
 11. **复权基准全局固定**：同一 `(symbol, trade_date)` 的 qfq 价与请求窗口无关（用例 `TestFetchDailyOHLCV_BaselineIsPinnedAcrossWindows`）；改基准只能走 `baseline_date + overwrite=true`，并在 `market.adjust_baseline_changes` 留下 `previous_*` 齐全的 manual 记录（ADR-0011）。
+12. **`data_version` 由内容派生**（§2「数据版本」）：同批数据两次 resolve 同值，改一行 / 改票池必变，且与时钟无关（用例 `TestDataVersion_StableAcrossResolves` / `TestDataVersion_ChangesOnRowEdit` / `TestDataVersion_ChangesOnUniverseEdit` / `TestDataVersion_NotTimeDerived`）。
 
 ## 5. 与契约文档的关系
 
