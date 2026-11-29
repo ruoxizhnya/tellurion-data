@@ -74,7 +74,7 @@ verified-by: 2026-11-30 v2.0 台账收敛与 ODR-075 落账（`DATA-LISTING-WIND
 - **② 上下文（实测）**：`internal/serving/aggregator.go:138-149` 已把该值直接填进 `contracts.DatasetSnapshotInput.DataVersion` 并参与 data 侧 `dataset_hash`；但语义未成文（内容派生？日切水位？`n=` 是什么？），也没有「内容变则值变」的测试。core 侧同期留空，导致两侧 hash 必然不一致。
 - **③ 要求**：① 定义语义：**由数据内容 / 批次派生**（不是查询时刻、不是日切时间戳），同数据两次查询同值；② 明确分段含义（频率 / 水位日期 / `n=` 的计数口径）；③ 补两条测试：同数据两次 resolve 同值；改一行行情或票池变化 ⇒ 值变；④ 写进 `docs/dataflow.md` 或 API 语义段，并与 core 的填写口径对齐（缺失时 core 标「未登记」）。
 - **④ 约束与非目标**：不改路由形状、不改 `DatasetSnapshotInput`；**不做** hash 计算与编码（归 contracts / core）。
-- **⑤ 验收**：两条测试 + 文档定稿；破坏验证 = 把 version 换成时间戳 / 日切值 ⇒ 「改一行则变」用例红。
+- **⑤ 验收**（可机械执行）：① `go test ./internal/serving -run 'TestDataVersion_StableAcrossResolves|TestDataVersion_ChangesOnRowEdit|TestDataVersion_ChangesOnUniverseEdit' -count=1` PASS（同数据两次同值；改一行 ⇒ 变；票池变 ⇒ 变）；② `go test ./internal/serving -run TestDataVersion_NotTimeDerived -count=1` PASS（把时钟推进 1 天、数据不变 ⇒ 值不变）；③ 语义写进 `docs/dataflow.md`（或 API 语义段）并被 `docs/api-schema.md` 引用；④ 破坏验证：把 version 实现临时换成 `time.Now()` / 日切日期 ⇒ ① 的「稳定」与 ② 红。
 - **⑥ 边界**：语义、稳定性和本仓测试在本仓；hash 编码归 `tellurion-contracts`，填空与护栏归 `tellurion`（`CORE-V2-P1A-REPLAY-BITWISE`）。
 
 ### DATA-V2-READONLY-SNAPSHOT-EXPORT · 只读研究快照导出（复用 PIT 与快照身份） [P2] ⬜
@@ -85,7 +85,7 @@ verified-by: 2026-11-30 v2.0 台账收敛与 ODR-075 落账（`DATA-LISTING-WIND
 - **② 上下文（实测）**：本仓已有 `/datasets/resolve`（快照身份 + `metadata.data_version`）与 `/datasets/{hash}` 读面，`internal/serving/aggregator.go:138-149` 已按六项算 `dataset_hash`；**没有**导出面（bundle / 流式下载）。
 - **③ 要求（ADR-042 的硬约束）**：① 导出内容 = 一次 resolve 的持久化，带每行 `visible_at` 与包的 `as_of`；② 包内出现 `visible_at > as_of` 的行 ⇒ **导出失败**（不静默丢弃）；③ `data_version` 与生产同算法同值，未定语义前标「未登记」；④ 未被引用的导出物 **7 天**清理，被引用则随引用 run 的保留期（`CORE-RESULT-RETENTION`）；⑤ 宿主机无对象存储时**流式导出、服务端零落盘**，不因缺基础设施阻塞；⑥ 导出物不可变：内容相同命中同一 `export_id`，不同 `as_of` 就是不同包。
 - **④ 约束与非目标**：不写生产库 / 生产缓存、不注册为可交易或可选包资产、不做因子计算、不存回测结果；**不新增数据库表**（研究区用现有对象存储或流式）。
-- **⑤ 验收**：一次导出产出可复算的包（含六项身份 + `as_of` + 每行 `visible_at`）；破坏验证 = 塞一条未来行 ⇒ 导出失败；再验证「同请求两次导出命中同一对象、改一行则 `export_id`/hash 变」。
+- **⑤ 验收**（可机械执行）：① `go test ./internal/httpapi -run 'TestSnapshotExport_FutureRowRejected|TestSnapshotExport_ImmutableAndIdempotent|TestSnapshotExport_UnregisteredVersionLabeled' -count=1` PASS；② 导出包逐项可验：含六项身份 + `as_of` + 每行 `visible_at`，且 `sha256(bundle)` 在两次同请求下相等；③ 破坏验证：夹具塞入 `visible_at > as_of` 的行 ⇒ ① 的第一条红（导出失败且错误码明确）；把 `data_version` 改成随机值 ⇒ 「同请求两次命中同一对象」红；④ 清理策略：未被引用对象 7 天后被回收（可用 `--as-of` 注入时间测试，不依赖真实等待）。
 - **⑥ 边界**：导出面与清理策略在本仓；引用关系记在 core provenance / orchestration 证据坐标；粗筛消费归 `tellurion-agent`（受 `ADR-042` D11 触发度量约束）。
 
 #### 2026-11-13 五角审查 · 档 4 / 档 5（已收口）
