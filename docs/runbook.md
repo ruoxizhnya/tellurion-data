@@ -1,3 +1,9 @@
+---
+status: active
+last-verified: 2026-11-30
+verified-by: 2026-11-30 文档治理：仅补 R1 frontmatter 并纳入入口索引，未重验文中命令
+---
+
 # Runbook — tellurion-data
 
 > 对象：单进程、单人自托管的 `cmd/dataservice`（Windows PowerShell 5 已验证）。目标不是「全套
