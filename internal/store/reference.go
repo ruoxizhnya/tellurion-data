@@ -59,9 +59,12 @@ func (s *Store) Stocks(ctx context.Context, exchange string) ([]market.Stock, er
 // `pkg/backtest.ListingWindow.IsListed` 同口径：`list_date <= tradeDate <=
 // delist_date`（退市日当天仍算在市）；`list_date IS NULL` 不做左端过滤。
 //
-// 这条读面存在的理由：core 的 `SetListingWindows` 在真实 run 里没有调用者，
-// 幸存者偏差修正从未生效（台账 `CORE-LISTING-SEED-UNWIRED`）。退市票必须
-// 从 `stocks` 全量里来，不能只读在市清单。
+// 这条读面存在的原因：core 的 `SetListingWindows` 需要一份可判定的上市/退市
+// 日历，否则幸存者偏差修正不生效（台账 `CORE-LISTING-SEED-UNWIRED`）。该接线
+// 已于 core 落地：`cmd/analysis/main.go:86-112`（启动期注入）与
+// `:151-155`（walk-forward 窗口引擎共用同一份日历），本注释原写「真实 run 里
+// 没有调用者」已过时（2026-11-30 订正）。退市票必须从 `stocks` 全量里来，
+// 不能只读在市清单。
 func (s *Store) ListingWindows(ctx context.Context, tradeDate time.Time) ([]serving.ListingWindow, error) {
 	sql := `SELECT t.symbol, t.list_date, t.delist_date, COALESCE(t.status, 'active')
 		FROM ` + s.table("stocks") + ` t`
