@@ -17,6 +17,7 @@
 | DATA-FACTOR-OWNER-DOC | 因子域 owner 回归 core：`db-schema` §1.3 / SPEC-R-02 与 `ARCHITECTURE` 派生行订正（DDD 审查 C2） | 2026-11-11 | `1b5d9fd` | [原文](#DATA-FACTOR-OWNER-DOC) |
 | DATA-INGEST-RAW | `ingest.raw` 归档面（证据链） | 2026-11-12 | —（原文未记） | [原文](#DATA-INGEST-RAW) |
 | DATA-INDEX-CONSTITUENTS | `index_constituents` 写者与当前快照读面 | 2026-11-12 | —（原文未记） | [原文](#DATA-INDEX-CONSTITUENTS) |
+| DATA-LISTING-WINDOWS | point-in-time 上市/退市窗口（2026-11-30 事实订正：端点与 core 消费者均已存在，原「无服务/无消费者」表述作废） | 2026-11-30（订正收口） | —（原文未记） | [原文](#DATA-LISTING-WINDOWS) |
 | DATA-FUNDAMENTALS-READ-PUBLIC | `/fundamental` 跨 schema 读面止血（作废，不计完成·前提被归属裁决取代） | 2026-11-12（作废，不计完成） | —（原文未记） | [原文](#DATA-FUNDAMENTALS-READ-PUBLIC) |
 | DATA-GRACEFUL-SHUTDOWN | 优雅停机 + 作业租约/心跳/stale 回收 | 2026-11-12 | 本笔（`git log --grep DATA-GRACEFUL-SHUTDOWN`） | [原文](#DATA-GRACEFUL-SHUTDOWN) |
 | DATA-SYNC-JOB-NOOP | 空参数 no-op 作业不再记 succeeded（入队期拒绝无范围点位作业） | 2026-11-12 | 本笔（`git log --grep DATA-SYNC-JOB-NOOP`） | [原文](#DATA-SYNC-JOB-NOOP) |
@@ -1036,3 +1037,27 @@
 
 **施工记录（2026-11-13）**：逐条数 `internal/httpapi/server.go` 的 `routes()` 表 ⇒ **29 = 业务 27 + 探针 2**（探针 `GET /healthz`、`GET /readyz`；业务分解：数据集 2 + 写面 1 + 证据归档 3 + G3 只读 7 + 作业层 8 + 排程 6）。`docs/api-schema.md` frontmatter（`:4`）与 `:123` 两处「28」统一为 29，并补「含/不含探针」口径说明与历史沿革（29→28 因摘 `/health` 别名；28→29 因 `DATA-LISTING-WINDOWS` 落路由）。未改路由、未删探针、未引入外部计数脚本。
 
+
+<a id="DATA-LISTING-WINDOWS"></a>
+## 2026-11-30 订正（v2 台账收敛）
+
+### DATA-LISTING-WINDOWS · point-in-time 上市/退市窗口 [P3] ✅ 2026-11-30 事实订正（原文保留）
+
+> 归档原因：活跃台账原文有两处与代码不符（「今天没有任何服务提供」「仍 ⏸ 的原因是没有消费者」），2026-11-30 按实测收口。原文逐字保留，订正见其后。
+
+**原文（2026-11-11 台账重整时登记，逐字保留）**：
+
+- **① 目标**：给下游「取池子时按日在市」提供可判定的上市/退市窗口。
+- **② 上下文**：core QT-67 的 `POST /api/v1/listing-windows` 已随 `SVC-CORE-DATA-RETIRE` 退役，今天没有任何服务提供；agent 的偏差维曾调它，但只会 404 后静默退回 `PoolSourceCurrent`，已于 2026-11-11 删除该客户端腿与生产接线（`tellurion-agent:0eaed19`）。本仓 `market.stocks` 已有 `list_date` / `delist_date` 列；**2026-11-12 退市腿收口后 D 段 343 行已入库**（`DATA-REFDATA-JOB-WRITE`），数据条件已满足——仍 ⏸ 的原因是没有消费者（不是没有数据）。
+- **③ 要求**：若重开——① 提供粗粒度只读端点（一次覆盖整批 symbol / 整个区间，不做逐 symbol 远程）；② 明确 `NULL` 语义（未知 ≠ 一个看起来合理的日期）与 PIT 口径；③ 一条契约测试 + 与 agent 的对拍。
+- **④ 约束与非目标**：不为「补端点」而造无消费者的数据；不改 `market.stocks` 的既有列语义。
+- **⑤ 验收**：agent 的偏差维能据真实窗口报 `PoolSourcePointInTime`，且 `DelistedInPool` 有回读证据。
+- **⑥ 边界**：数据形状与读端口归本仓；消费口径归 agent。
+- **重开条件**：下游出现 point-in-time 上市/退市窗口的真实需求（回测票池按日在市、退市偏差维），届时由本仓提供。数据前置已解除（`market.stocks.delist_date` 已有真实覆盖，2026-11-12 起 343 行）。
+
+**订正记录（2026-11-30，只读核对代码与台账）**：
+
+1. 「今天没有任何服务提供」⇒ **不成立**。`GET /api/v1/stocks/listing-windows` 已注册（`internal/httpapi/server.go:155`）、在策略表内（`internal/httpapi/policy.go:50-52`）、有 store 实现（`internal/store/reference.go:56-65`）与 PG 用例（`internal/httpapi/listing_windows_pg_test.go`）。本仓归档 `DATA-ROUTE-COUNT-CLARIFY` 的施工记录也写明「28→29 因 `DATA-LISTING-WINDOWS` 落路由」，与活跃台账自相矛盾。
+2. 「仍 ⏸ 的原因是没有消费者」⇒ **不成立**。消费者是 core：`tellurion:cmd/analysis/main.go:86-112`（启动期 `engine.SetListingWindows`）与 `:151-155`（walk-forward 窗口引擎），偏差标记读面 `tellurion:cmd/analysis/handlers_listing_status.go`。
+3. ⑤ 验收口径已过时：agent 偏差维客户端已于 2026-11-11 主动删除（`tellurion-agent:0eaed19`），属**设计变更**而非「没有消费者」；判据改为「core 消费 + 端点契约测试」。
+4. 仍缺的是 core 侧「一次真实 run 里退市票确实进池」的整链证据，已另立 `tellurion:CORE-V2-P1C-DELISTED-UNIVERSE`，不在本仓。
