@@ -126,3 +126,11 @@ contracts（协议类型） + kit（logging/http/db）
 - **X1d ✅ DDL 归属 + 写面已落**：`internal/schema` 持有 `market` / `ingest` 的建表、`visible_at` 加列（A 集 12 张 × 目标/今天两侧）与哨兵防重放的回填腿；`store.BulkInsert` 走 `schema.GateClassFor` 三集合门（B/C 集拒写，缺 `visible_at` 整批拒收），见 `db-schema.md` §6。**2026-11-10 本机实例已执行**：22 张目标表 `SET SCHEMA`、`public` 归 0、A 集 NULL 归 0、回填哨兵 12、幂等复跑 22 skip（证据 `docs/archive/x1d-local-replay-2026-11-10.md`）；远端/生产库未动。第二写者已归零（core 侧 `market.*` / `ingest.*` 写点仅剩裁决 ⑰ 的 `market.index_daily`）。
 - **X0 ✅（2026-11-11 复核）**：`dataset_snapshot_hash` 已由 core 的 run provenance / artifact publisher 落库（`cmd/analysis/handlers_backtest_provenance.go`、`internal/analysisartifact/publisher.go`），不再「无消费方」。
 - **G3 只读兼容面 🔶（2026-11-10）**：core `pkg/marketdata/http_provider.go` 的 7 条旧读路由由本仓补齐（`internal/serving/legacy.go` 端口 → `internal/store/reference.go` 实现 → `internal/httpapi/legacy_read.go` handler），core 零改；只读、不参与快照哈希。**推翻 K1 字面口径（本仓不补齐旧读面），待主任追认**。切读/停写与 core 旧实现退役仍未完成（历史记录见 `docs/archive/tasks-archive-2026-11.md` 的 SVC-DATA-G3）。
+
+## 9. v2.0 目标增量（目标，非现状）
+
+> 本节只记**本仓在 v2.0 中会多做什么**，是目标而非现状；现行行为以上文与三份契约为准。v2.0 的唯一目标真相在 `tellurion-docs:docs/design/v2-0-target-architecture.md`，本仓不复制其正文；施工只认 `tellurion:docs/TASKS.md` 的工单，所需 ADR 未 `Accepted` 前不得当成已批准，未触发不建设。（2026-11-30 增补）
+
+- **本仓增量**：按真实痛点提供**只读研究快照导出**（复用现有 PIT 与快照身份）；按 S3 增加低成本日频宽度。
+- **门禁关联**：P1c（策略集宽度 / 免幸存者偏差）；只读研究快照需求触发 P2 粗筛侧车。
+- **不变边界**：不计算因子、不写生产缓存（`factor_cache` 写者不恢复）、不存回测结果、不做逐 bar / 逐笔取数。
