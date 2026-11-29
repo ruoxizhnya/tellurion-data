@@ -61,7 +61,7 @@ verified-by: 2026-11-30 v2.0 台账收敛与 ODR-075 落账（`DATA-LISTING-WIND
 
 > 来源：`tellurion-docs:docs/design/v2-0-target-architecture.md` §4/§6/§9。本仓有目标增量（只读研究快照导出、按 S3 加日频宽度），但都**没有可开工条件**，故只登记判断，不立空单。
 
-- **只读研究快照导出**：目标 §4 的增量，但触发前提是「只读研究快照与粗筛边界」ADR **Accepted**（目标 §9 第一条，现状 = 无文件 / 待裁决）。在此之前不立单；届时复用现有 PIT 与快照身份（`/datasets/resolve` + `/datasets/{hash}`），不新建 Manifest。
+- **只读研究快照导出**：`ADR-042` 已于 2026-11-30 生效（授权代裁），本仓立 `DATA-V2-READONLY-SNAPSHOT-EXPORT` ⬜（边界：不可变、无生产能力、`data_version` 单一口径、导出即 PIT）。
 - **数据版本进快照身份的 C-2 议题（已裁：入 hash，ODR-075 D2）**：本仓**不需要新端点**，但需要一条**前置语义单** `DATA-V2-DATA-VERSION-SEMANTICS`——`data_version` 必须由数据内容 / 批次派生、可复算、稳定。该单交付前，core 侧填进 hash 的版本号不可信。
 - **P1c 退市标的**：本仓端点与退市数据（343 行）已具备，证据责任在 core（`tellurion:CORE-V2-P1C-DELISTED-UNIVERSE`），本仓不重复立单。
 - **不做**：计算因子、写生产缓存、存回测结果（目标 §4 明写「不计算因子、不写生产缓存」）。
@@ -76,6 +76,17 @@ verified-by: 2026-11-30 v2.0 台账收敛与 ODR-075 落账（`DATA-LISTING-WIND
 - **④ 约束与非目标**：不改路由形状、不改 `DatasetSnapshotInput`；**不做** hash 计算与编码（归 contracts / core）。
 - **⑤ 验收**：两条测试 + 文档定稿；破坏验证 = 把 version 换成时间戳 / 日切值 ⇒ 「改一行则变」用例红。
 - **⑥ 边界**：语义、稳定性和本仓测试在本仓；hash 编码归 `tellurion-contracts`，填空与护栏归 `tellurion`（`CORE-V2-P1A-REPLAY-BITWISE`）。
+
+### DATA-V2-READONLY-SNAPSHOT-EXPORT · 只读研究快照导出（复用 PIT 与快照身份） [P2] ⬜
+
+> 档 5（v2 门禁）· 来源：v2 目标 §4·data + `ADR-042`（D2/D6/D7/D10）· 依赖：`DATA-V2-DATA-VERSION-SEMANTICS`（导出物必须带可信的 `data_version`）
+
+- **① 目标**：给研究 / 分析侧一份**不可变、只读、无生产能力**的数据快照导出，身份复用 `dataset_snapshot_hash` 六项，不新建 Manifest、不产生第二套身份。
+- **② 上下文（实测）**：本仓已有 `/datasets/resolve`（快照身份 + `metadata.data_version`）与 `/datasets/{hash}` 读面，`internal/serving/aggregator.go:138-149` 已按六项算 `dataset_hash`；**没有**导出面（bundle / 流式下载）。
+- **③ 要求（ADR-042 的硬约束）**：① 导出内容 = 一次 resolve 的持久化，带每行 `visible_at` 与包的 `as_of`；② 包内出现 `visible_at > as_of` 的行 ⇒ **导出失败**（不静默丢弃）；③ `data_version` 与生产同算法同值，未定语义前标「未登记」；④ 未被引用的导出物 **7 天**清理，被引用则随引用 run 的保留期（`CORE-RESULT-RETENTION`）；⑤ 宿主机无对象存储时**流式导出、服务端零落盘**，不因缺基础设施阻塞；⑥ 导出物不可变：内容相同命中同一 `export_id`，不同 `as_of` 就是不同包。
+- **④ 约束与非目标**：不写生产库 / 生产缓存、不注册为可交易或可选包资产、不做因子计算、不存回测结果；**不新增数据库表**（研究区用现有对象存储或流式）。
+- **⑤ 验收**：一次导出产出可复算的包（含六项身份 + `as_of` + 每行 `visible_at`）；破坏验证 = 塞一条未来行 ⇒ 导出失败；再验证「同请求两次导出命中同一对象、改一行则 `export_id`/hash 变」。
+- **⑥ 边界**：导出面与清理策略在本仓；引用关系记在 core provenance / orchestration 证据坐标；粗筛消费归 `tellurion-agent`（受 `ADR-042` D11 触发度量约束）。
 
 #### 2026-11-13 五角审查 · 档 4 / 档 5（已收口）
 
