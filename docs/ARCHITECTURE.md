@@ -1,7 +1,7 @@
 ---
 status: active
-last-verified: 2026-10-24
-verified-by: QT-40 H4 ② —— 写端点 `POST /ingest/points` + `internal/assembly` 装配层（ADR-0006），§2.1 包数与 §8 X1b 状态同步。上一版：QT-40 G4（写面落 `internal/store` + ETL 落 `internal/ingest`，ADR-0004）；P6（`visible_at` 回填仅在测试库经 tagged 套件执行）
+last-verified: 2026-11-30
+verified-by: 2026-11-30 文档复核（新增 v2 目标指针 / 目标增量节与本次治理修复；仅文档复核，未重验代码现状）；此前：QT-40 H4 ② —— 写端点 `POST /ingest/points` + `internal/assembly` 装配层（ADR-0006），§2.1 包数与 §8 X1b 状态同步。上一版：QT-40 G4（写面落 `internal/store` + ETL 落 `internal/ingest`，ADR-0004）；P6（`visible_at` 回填仅在测试库经 tagged 套件执行）
 ---
 
 # 架构 — tellurion-data
@@ -37,7 +37,7 @@ core / analytics / strategy / agent
 | 采集 Ingestion | `DataSource` / `Quota` / `RawPayload` / `content_hash` | 外部 API 变（tushare 改字段、东财反爬） | `internal/ingest` | **本仓**：`internal/ingest`（`declarations_*.go` + `adapter.go` 9 方法面）+ `internal/transport/tushare`；core `pkg/data` 已于 `a96d836`（2026-11-08）删除 |
 | 规范化 Normalization | `TradingCalendar` / `CorporateAction` / `PITAlignment` / `Board` | 数据口径变 | `internal/normalize` | **本仓**：`internal/normalize`（`Aggregate` / `VisibleAsOf`）+ `internal/ingest`（`ETLPipeline` / `ValidatePoints` / `GatePoints` / `Deduplicate`）；core `pkg/data/source/etl.go` 已删 |
 | 供给 Serving | `Provider` / `OHLCV` / `Quote` / **`SeriesSpec`** | 消费者需求变 | `internal/serving` | **本仓**：`internal/serving`（`Resolve` / `Snapshot` / `legacy.go` 兼容端口）+ `internal/httpapi` 的读 handlers；core `pkg/marketdata` 只剩 HTTP 客户端 |
-| 派生 Derived | `Factor` / `ICEntry` / `ZScore` | 因子定义变 | **不迁入本仓**（ADR-037：owner=core，消费点按需求值） | core：`pkg/storage/cache.go`（`factor_cache` / `factor_returns` / `ic_analysis` 的写）+ `pkg/backtest/cache/factor_cache.go` + `pkg/mining`（**仍在 core**，因子读面不在本仓；`pkg/data/factor*.go` 已随 `a96d836` 删除） |
+| 派生 Derived | `Factor` / `ICEntry` / `ZScore` | 因子定义变 | **不迁入本仓**（ADR-037：owner=core，消费点按需求值） | core：`pkg/storage/cache.go`（`factor_returns` / `ic_analysis` 的写；`factor_cache` 已于 Migration 066 删表）+ `pkg/backtest/cache/factor_cache.go` + `pkg/mining`（**仍在 core**，因子读面不在本仓；`pkg/data/factor*.go` 已随 `a96d836` 删除） |
 | 证据 Evidence | `Citation` / `Provenance` | 可追溯性要求变 | `internal/evidence` | **本仓（2026-11-12 起，ADR-0010）**：`internal/evidence`（脱敏 / 规范化哈希 / 保留期）+ `internal/store/evidence.go`（`ingest.raw` 读写+清理）+ `internal/httpapi/evidence.go`（`POST /api/ingest/raw`、`GET /api/evidence[/{content_hash}]`）；core 只保留 `GET /api/evidence/{content_hash}` 读反代（按 `/api/sync/*` 同族登记为本仓入口，不标 `x-served-by`），不持有第二份存储 |
 | 同步编排 Sync | `SyncJob` / `Schedule` / `WorkerPool` / `Backpressure` | 调度策略变 | `internal/sync` | **2026-11-10 起已在本仓**：`internal/sync`（package `syncjob`，队列 + cron + Worker + Scheduler）、`internal/transport/tushare`（传输）、`cmd/dataservice` 的装配；core 侧 `pkg/sync` 与 `cmd/data` 已随 `a96d836` 删除 |
 | 文本降维 Reduction | `NewsItem` / `Hotness` / `DecayHalfLife` / `WeightSeries` | NLP 模型 / 规则变 | **不给包**（下表说明） | 无实现 |

@@ -1,7 +1,7 @@
 ---
 status: active
-last-verified: 2026-11-11
-verified-by: 代码-文档对齐审计 —— 传输/调度归属按 `a96d836` 后代码订正；作业层链路与 `/api/sync/*` 实际接线核对
+last-verified: 2026-11-30
+verified-by: 2026-11-30 文档复核（新增 v2 目标指针 / 目标增量节与本次治理修复；仅文档复核，未重验代码现状）；此前：代码-文档对齐审计 —— 传输/调度归属按 `a96d836` 后代码订正；作业层链路与 `/api/sync/*` 实际接线核对
 ---
 
 # Dataflow — tellurion-data
@@ -37,7 +37,7 @@ core（回测/实盘）   analytics（基准/归因）   strategy（资产）   
 
 > **频率分表与聚合口径**（`tellurion:docs/SPEC.md` 频率词表）：`1m` = `ohlcv_minute` 原样；`1d` = `ohlcv_daily_qfq`（唯一进回测的口径）；`15m` **由 1m 聚合产出、不物化**，每次取数实时聚合。图中与 §2 的「频率聚合」只指这一种。
 > **代码落点（2026-10-25，H4 ②）**：图中「归一化」的聚合与 PIT 两段在 `tellurion-data:internal/normalize`，**ETL 编排（`Registry.Fetch` / `ETLPipeline` / `ValidatePoints` / `GatePoints` / `Deduplicate`）在 `tellurion-data:internal/ingest`**；**「装配」在 `tellurion-data:internal/assembly`**——ADR-0004 第 2 条那句「投影在装配层完成」的那个装配层，两条入口（`POST /ingest/points` 与 `Pipeline`）共用它，免得「跳过 / 去重 / 闸门」的计数口径分叉；「aggregator」在 `tellurion-data:internal/serving`；存储的**读面（四个取数 port）与写面（`BulkInsert`）都在** `tellurion-data:internal/store`（`visible_at` 只从列里取、缺列交 PIT 整批拒收；写面只落 A 集表）。**传输与调度在本仓（2026-11-10 起）**：`internal/transport/*` 持有 connector 的 HTTP/SDK 客户端，`internal/sync` 持有 `sync_jobs` → worker → executor 的调度；core 的 `pkg/data` / `cmd/data` 已于 `a96d836`（2026-11-08）整体删除，**core 对 `market.*` / `ingest.*` 的同步写点归零**（裁决 ⑰ 的 `market.index_daily` 除外）——点数以 grep 为准，见 `db-schema.md` §9.4。
-> **因子边（裁-14，2026-10-25）**：本仓**不提供因子读面**——`/factors/{name}@{hash}` 已撤掉。因子**值**的写在 core（`pkg/storage/cache.go` 的 `SaveFactorCacheBatch` 等，写 `factor_cache` / `factor_returns` / `ic_analysis`）；`pkg/data` 与 `cmd/data/handlers_factor.go` 已于 `a96d836` 删除。⚠️ 但 core 的 HTTP 门面 `cmd/analysis/handlers_proxy.go` 仍把 `/api/factors/:name` 转发到本仓 `/factors/:name` ⇒ **该跨仓边未接线**，属待裁项（见 §5）。**上移触发条件（任一成立再启动整体迁移）**：① C 类生产需要横向扩容；② 出现第二个不接受 core API 的消费方。常驻 404 比没有路由更坏——调用方会把 404 读成「该数据集没有该因子」。
+> **因子边（裁-14，2026-10-25）**：本仓**不提供因子读面**——`/factors/{name}@{hash}` 已撤掉。因子**值**按 ADR-037 在 core run setup 现场求值、物化到 run 级内存（`factor_cache` 已于 Migration 066 删表；`factor_returns` / `ic_analysis` 的写仍在 core `pkg/storage/cache.go`）；`pkg/data` 与 `cmd/data/handlers_factor.go` 已于 `a96d836` 删除。⚠️ 但 core 的 HTTP 门面 `cmd/analysis/handlers_proxy.go` 仍把 `/api/factors/:name` 转发到本仓 `/factors/:name` ⇒ **该跨仓边未接线**，属待裁项（见 §5）。**上移触发条件（任一成立再启动整体迁移）**：① C 类生产需要横向扩容；② 出现第二个不接受 core API 的消费方。常驻 404 比没有路由更坏——调用方会把 404 读成「该数据集没有该因子」。
 
 ## 2. 关键时序
 

@@ -1,7 +1,7 @@
 ---
 status: active
-last-verified: 2026-11-10
-verified-by: 裁决 ⑰ 施工 —— `market.index_daily` 撤认领：本仓 `internal/schema` 的 DDL / `TableNames()` 条目 / C 集豁免三处删除，`TableNames()` 23 → 22 张，新增守卫 `TestIndexDaily_IsNotOwnedByThisRepo`；§1.1 / §6.2 / §7 / §8 同步订正。真 PG 重放腿复跑（`TestSchemaReplay_TwoRunsLeaveShapeUnchanged` PASS）
+last-verified: 2026-11-30
+verified-by: 2026-11-30 文档复核（新增 v2 目标指针 / 目标增量节与本次治理修复；仅文档复核，未重验代码现状）；此前：裁决 ⑰ 施工 —— `market.index_daily` 撤认领：本仓 `internal/schema` 的 DDL / `TableNames()` 条目 / C 集豁免三处删除，`TableNames()` 23 → 22 张，新增守卫 `TestIndexDaily_IsNotOwnedByThisRepo`；§1.1 / §6.2 / §7 / §8 同步订正。真 PG 重放腿复跑（`TestSchemaReplay_TwoRunsLeaveShapeUnchanged` PASS）
 ---
 
 # DB Schema — tellurion-data
@@ -48,7 +48,7 @@ verified-by: 裁决 ⑰ 施工 —— `market.index_daily` 撤认领：本仓 `i
 | 表 | 内容与今天的 owner |
 |---|---|
 | `factor_definitions` | 因子定义（库中公式 + `version_hash`）；DDL/写者在 core（`tellurion:pkg/storage/postgres.go`、`factor_definition.go`） |
-| `factor_cache` | 因子值缓存；owner = **core**，按 ADR-037 在消费点按需求值，**不新增 DB 写者**（当前零写者） |
+| `factor_cache` | 因子值缓存；**已于 2026-11-12 删表**（core `CORE-FACTOR-CACHE-RETIRE`，Migration 066 `DROP TABLE`）；因子值按 ADR-037 在 run setup 现场求值并物化到 run 级内存，**不得重建** |
 | `factor_returns` | 因子分组收益；owner = **core**（ADR-038），物理在 core `public`，写方法在 `tellurion:pkg/storage/cache.go`，但**非测试零调用**；本仓不认领 |
 | `ic_analysis` | 因子 IC 分析结果；owner = **core**（ADR-038），物理在 core `public`，读写方法均**零调用**；本仓不认领 |
 | `factor_hypothesis` | 因子假设登记；**owner = `tellurion-agent` 的 `ai.factor_hypothesis`**（U8 裁决 + 代码实测），core 的 `public.factor_hypothesis` 已退役 |
@@ -127,7 +127,7 @@ verified-by: 裁决 ⑰ 施工 —— `market.index_daily` 撤认领：本仓 `i
 
 ## 5. 待定
 
-- `factor_cache`（因子值结果）与 `factor_definitions`（定义）的**读方收敛**：今天 core 内部有直读，X1d 后必须只剩 API。
+- `factor_definitions`（定义）的**读方收敛**：今天 core 内部有直读，X1d 后必须只剩 API；`factor_cache` 已于 2026-11-12 删表，不再有读方收敛问题。
 - `global_ohlcv` / `ohlcv_minute` 的**分区与索引**是否随迁移重做（现为内联 DDL 建表，迁移后要有可重入脚本）。
 - `data_source_registry` 归 `market` 还是 `ingest`：取决于"配置算不算数据"，X1d 定。
 
