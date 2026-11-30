@@ -189,7 +189,7 @@ func TestIdentity(t *testing.T) {
 			"adjustment_basis":      id.Components.AdjustmentBasis,
 			"rows":                  int64(4),
 			"symbols":               2,
-			"content_digest":         "a1b2c3d4e5f60718",
+			"content_digest":        "a1b2c3d4e5f60718",
 		})
 		require.NoError(t, err)
 		got, err := evidence.CanonicalHash(alt)
