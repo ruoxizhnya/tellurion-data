@@ -462,4 +462,40 @@ session, sessionid, privatekey
 - 实测：2026-11-12 重启 data-service 后，`ck_trading_calendar_exchange` 在位、`exchange.attnotnull = true`；1,096 行全为 `'SSE'`，回填未改任何数据。
 - 三处同步：`internal/schema/market.go`（`CREATE TABLE` 定义）→ `internal/schema/guard.go` + `cmd/dataservice` 的 `applySchema`（启动执行）→ 本节（核对基准）。以后若再加「建表定义里有、既有库可能缺」的约束，三处一起改，并补 PG 用例。
 
+## 10. TimescaleDB hypertable 目标形态与迁移 0002（2026-12-01，`I-V04.P2` / ADR-047）
+
+> **目标形态（ADR-047 D1）**：V1 生产宽表 = PostgreSQL 内核 + `timescaledb` 扩展的 hypertable，
+> **不允许**用原生普通表/分区表替代。本条只改物理形态：逻辑内容、`visible_at` 口径与
+> `dataset_snapshot_hash` 六分量都不变（ADR-047 D2）。
+
+- **代码**：`internal/timescale/ddl.go`（声明清单 `Hypertables()` + 幂等 `Statements()`）、
+  `internal/timescale/verify.go`（启动门 `Boot()`：扩展缺失/版本 < `MinVersion`（2.17.2）即返回带修复命令的错误；
+  `VerifyHypertables()`：清单里还不是 hypertable 的表）。
+  `market.index_daily`（core 持有）与 `quant.*` **不在**本仓 hypertable 范围（ADR-047 D4：不跨 schema 代建）。
+- **迁移**：`migrations/0002_market_hypertables.{sql,down.sql,verify.sql}`。up = 确保扩展存在 +
+  5 条 `create_hypertable`（`if_not_exists` / `migrate_data` 幂等）；verify = 逐表对拍分区列/分块间隔/chunk 数；
+  down **故意 `RAISE EXCEPTION` 拒绝执行** —— 回滚以备份还原或演练过的重建为准，不允许把删 hypertable 元数据当回滚（D5）。
+  三份脚本与 `ddl.go` 由 `TestMigrationSQLMatchesDDL` 逐条对账，漂移即红。
+- **已转的 5 张（本条）**：
+
+  | 表 | 分区列 | 分块间隔 |
+  |---|---|---|
+  | `ohlcv_minute` | `ts` | 1 day |
+  | `realtime_quote` | `ts` | 1 day |
+  | `ohlcv_daily_qfq` | `trade_date` | 30 days |
+  | `global_ohlcv` | `trade_date` | 30 days |
+  | `daily_basic` | `trade_date` | 30 days |
+
+- **未转的表与原因（如实）**：TimescaleDB 要求**所有唯一索引含分区列**（2026-12-01 实测：
+  对 `capital_flow` 直接 `create_hypertable` 报 `cannot create a unique index without the column "trade_date" (used in partitioning)`）。
+  因此 `capital_flow` / `top_list` / `limit_up_pool` / `hot_search` / `market_activity`（`BIGSERIAL` 主键）、
+  `news` / `announcements`（业务 id 主键）、`adjust_baseline_changes`（按 symbol 的部分唯一索引）、
+  `index_constituents` / `dividends` / `splits`（自增 id 主键）需先改主键形状（属 `internal/schema` 的另一张单），
+  本单不改表形状；`trading_calendar` / `stock_fundamentals` / `stocks` / `sectors` / `stock_sector_map`
+  是参考数据、报告期快照或维度映射，不是按时间追加的观测流，不转。
+- **证据**：`reports/v2/E-V04-3/`（`explain.txt` = `pg_extension` / `hypertables` / 计划期裁剪 /
+  `Chunks excluded during startup: 9` / 行数抽样；`report.md`；`mutation.log` 两条破坏验证）。
+  载体是 W1-02 的钉版本容器（`127.0.0.1:15433`，`timescaledb 2.17.2-pg16`），不是宿主原生 PG16。
+
+
 

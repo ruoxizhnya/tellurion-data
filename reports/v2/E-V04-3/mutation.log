@@ -1,7 +1,55 @@
 # E-V04-3 · mutation.log
+#
+# 破坏验证（R-E 四要素：改坏后的非零 exit + 失败证据、还原前后两处 SHA256、
+# 逐字节一致声明、复绿 exit 0）。载体 = W1-02 钉版本容器
+# `tellurion-timescale-verify`（127.0.0.1:15433，timescaledb 2.17.2-pg16）；
+# 库 `v04_hypertable_test`（有扩展）/ `v04_noext_test`（TEMPLATE template0，无扩展）。
 
-=== E-V04-3 / mutation #1（未执行） ===
-time (local)      : 2026-12-01
-状态              : 未执行 —— 本条尚无产物可破坏
-原因              : D-02 未施工；hypertable 证据依赖 W1-02 的钉版本 TimescaleDB 容器（未起）
-重开条件          : 见 UNCOVERED.md「重开条件」三段；落地后在此追加真实破坏验证记录
+=== E-V04-3 / mutation #1：把 verify.go 的 fail-closed 改成 Warn 后继续 ===
+time (local)   : 2026-12-01
+mutation       : internal/timescale/verify.go · Boot() 的 pgx.ErrNoRows 分支由
+                 `return "", &BootError{Kind: KindMissing}` 改为 `return "", nil`
+                 （即：扩展缺失不再失败，只是"没读到版本"）
+command        : go test ./internal/timescale -count=1 -v
+                 （TIMESCALE_TEST_DSN=<…>/v04_hypertable_test；TIMESCALE_TEST_BARE_DSN=<…>/v04_noext_test）
+exit code      : 1
+失败证据       :
+    hypertable_pg_test.go:114: 无扩展库竟然 Boot 成功（版本 ""）：扩展缺失必须启动失败（ADR-047 D3）
+    --- FAIL: TestBootFailsClosedOnBareDatabase (0.01s)
+    timescale_test.go:95: Boot 没有失败：扩展不可用时必须启动失败（ADR-047 D3），返回版本 ""
+    --- FAIL: TestBootFailClosed (0.00s)
+        --- FAIL: TestBootFailClosed/扩展缺失 (0.00s)
+    FAIL	tellurion-data/internal/timescale	0.847s
+sha256 before  : c5f03f28fe6e96e447de90651d23e0ea08165ea5a728ba6061ff20e3d8bc447c
+sha256 after   : c5f03f28fe6e96e447de90651d23e0ea08165ea5a728ba6061ff20e3d8bc447c
+还原方式       : Copy-Item "$env:TEMP\v04bak\verify.go" internal/timescale/verify.go -Force
+一致性声明     : 还原后与改坏前**逐字节一致**（SHA256 完全相同，byte-identical）
+复跑 command   : go test ./internal/timescale -count=1
+复跑 exit code : 0（ok tellurion-data/internal/timescale 0.838s）
+
+=== E-V04-3 / mutation #2：让 Go 侧清单与 migrations/0002 漂移 ===
+time (local)   : 2026-12-01
+mutation       : internal/timescale/ddl.go · Hypertables() 删掉 `daily_basic` 一项
+                 （SQL 仍 5 条 create_hypertable，Go 只剩 4 条）
+command        : go test ./internal/timescale -count=1 -v -run
+                 'TestMigrationSQLMatchesDDL|TestHypertablesMatchSchema|TestStatementsAreIdempotentAndScoped'
+exit code      : 1
+失败证据       :
+    timescale_test.go:299: 0002 up 里 create_hypertable 条数 5 != 清单 4
+    --- FAIL: TestMigrationSQLMatchesDDL (0.00s)
+    FAIL	tellurion-data/internal/timescale	0.062s
+sha256 before  : 0545135b6bb67ef5339620cb3238696fa757c6d4426cdb11d37f2e65e6cf53cf
+sha256 after   : 0545135b6bb67ef5339620cb3238696fa757c6d4426cdb11d37f2e65e6cf53cf
+还原方式       : Copy-Item "$env:TEMP\v04bak\ddl.go" internal/timescale/ddl.go -Force
+一致性声明     : 还原后与改坏前**逐字节一致**（SHA256 完全相同，byte-identical）
+复跑 command   : go test ./internal/timescale -count=1（随后 go build ./...）
+复跑 exit code : 0（ok tellurion-data/internal/timescale 0.904s；go build ./... exit 0）
+
+=== 复跑口径（任何人都能重放这两条）===
+1. docker ps → `tellurion-timescale-verify` healthy（2.17.2-pg16，只映射 127.0.0.1:15433）；
+2. 建两个临时库：
+   psql -U postgres -d postgres -c "CREATE DATABASE v04_hypertable_test TEMPLATE template0"
+   psql -U postgres -d postgres -c "CREATE DATABASE v04_noext_test TEMPLATE template0"
+3. export TIMESCALE_TEST_DSN=postgres://postgres:postgres@127.0.0.1:15433/v04_hypertable_test?sslmode=disable
+   export TIMESCALE_TEST_BARE_DSN=postgres://postgres:postgres@127.0.0.1:15433/v04_noext_test?sslmode=disable
+4. go test ./internal/timescale -count=1（应 PASS）；改坏 verify.go / ddl.go 后应 exit code 1。

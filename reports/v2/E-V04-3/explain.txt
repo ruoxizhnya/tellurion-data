@@ -1,0 +1,103 @@
+=== 1. 扩展门槛（E-V04-3 判据 1）===
+   extname   | extversion 
+-------------+------------
+ timescaledb | 2.17.2
+(1 row)
+
+                                         version                                         
+-----------------------------------------------------------------------------------------
+ PostgreSQL 16.6 on x86_64-pc-linux-musl, compiled by gcc (Alpine 14.2.0) 14.2.0, 64-bit
+(1 row)
+
+
+=== 2. hypertable 清单（E-V04-3 判据 2）===
+ hypertable_schema | hypertable_name | num_dimensions | num_chunks 
+-------------------+-----------------+----------------+------------
+ market            | daily_basic     |              1 |          0
+ market            | global_ohlcv    |              1 |          0
+ market            | ohlcv_daily_qfq |              1 |          0
+ market            | ohlcv_minute    |              1 |         10
+ market            | realtime_quote  |              1 |          0
+(5 rows)
+
+
+=== 3. 分区列与分块间隔 ===
+ hypertable_name | column_name | time_interval 
+-----------------+-------------+---------------
+ daily_basic     | trade_date  | 30 days
+ global_ohlcv    | trade_date  | 30 days
+ ohlcv_daily_qfq | trade_date  | 30 days
+ ohlcv_minute    | ts          | 1 day
+ realtime_quote  | ts          | 1 day
+(5 rows)
+
+
+=== 4. chunk 铺设：10 天分钟线样本 → 日 chunk ===
+ hypertable_name | chunks 
+-----------------+--------
+ ohlcv_minute    |     10
+(1 row)
+
+
+=== 5. 计划期裁剪：常量 1 小时窗口 EXPLAIN ===
+                                                                   QUERY PLAN                                                                   
+------------------------------------------------------------------------------------------------------------------------------------------------
+ Aggregate (actual rows=1 loops=1)
+   Buffers: shared hit=7
+   ->  Index Scan using _hyper_1_3_chunk_ohlcv_minute_ts_idx on _hyper_1_3_chunk (actual rows=120 loops=1)
+         Index Cond: ((ts >= '2026-01-03 00:00:00+00'::timestamp with time zone) AND (ts < '2026-01-03 01:00:00+00'::timestamp with time zone))
+         Buffers: shared hit=7
+ Planning:
+   Buffers: shared hit=281
+ Planning Time: 4.755 ms
+ Execution Time: 0.112 ms
+(9 rows)
+
+
+=== 6. 运行期 chunk exclusion：通用计划（prepare + explain execute）===
+SET
+PREPARE
+                                                      QUERY PLAN                                                       
+-----------------------------------------------------------------------------------------------------------------------
+ Finalize Aggregate (actual rows=1 loops=1)
+   Buffers: shared hit=7
+   ->  Custom Scan (ChunkAppend) on ohlcv_minute (actual rows=1 loops=1)
+         Chunks excluded during startup: 9
+         Buffers: shared hit=7
+         ->  Partial Aggregate (actual rows=1 loops=1)
+               Buffers: shared hit=7
+               ->  Index Scan using _hyper_1_3_chunk_ohlcv_minute_ts_idx on _hyper_1_3_chunk (actual rows=120 loops=1)
+                     Index Cond: ((ts >= $1) AND (ts < $2))
+                     Buffers: shared hit=7
+ Planning:
+   Buffers: shared hit=738
+ Planning Time: 5.726 ms
+ Execution Time: 0.166 ms
+(14 rows)
+
+DEALLOCATE
+RESET
+
+=== 7. 行数抽样 ===
+ rows_total | symbols |         ts_min         |         ts_max         
+------------+---------+------------------------+------------------------
+      28800 |       2 | 2026-01-01 00:00:00+00 | 2026-01-10 23:59:00+00
+(1 row)
+
+ symbol | rows  |         ts_min         |         ts_max         
+--------+-------+------------------------+------------------------
+ V04A   | 14400 | 2026-01-01 00:00:00+00 | 2026-01-10 23:59:00+00
+ V04B   | 14400 | 2026-01-01 00:00:00+00 | 2026-01-10 23:59:00+00
+(2 rows)
+
+
+=== 8. 0002 迁移对拍（migrations/0002_market_hypertables.verify.sql 原文输出）===
+   table_name    | time_column | status | time_interval | num_chunks 
+-----------------+-------------+--------+---------------+------------
+ daily_basic     | trade_date  | ok     | 30 days       |          0
+ global_ohlcv    | trade_date  | ok     | 30 days       |          0
+ ohlcv_daily_qfq | trade_date  | ok     | 30 days       |          0
+ ohlcv_minute    | ts          | ok     | 1 day         |         10
+ realtime_quote  | ts          | ok     | 1 day         |          0
+(5 rows)
+
