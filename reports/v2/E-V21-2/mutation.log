@@ -1,7 +1,48 @@
-# E-V21-2 · mutation.log
+# E-V21-2 · 破坏验证（D-07 / I-V21.P4）
 
-=== E-V21-2 / mutation #1（未执行） ===
-time (local)      : 2026-12-01
-状态              : 未执行 —— 本条尚无产物可破坏
-原因              : D-07 未施工；审计两侧（湖目标态 / 库实际态）都依赖 D-01、D-03
-重开条件          : 见 UNCOVERED.md「重开条件」三段；落地后在此追加真实破坏验证记录
+## 突变
+
+把 `internal/evidence/consistency.go` 的阻断分支
+
+```go
+if report.MismatchCount() > 0 {
+```
+
+改成 `if report.MismatchCount() > 999999 {`（不一致仍返回报告，但不返回错误、不阻断）。
+
+改动前 SHA256（`Get-FileHash internal/evidence/consistency.go -Algorithm SHA256`）：
+
+```
+3831F32E37D97014DDE60837C8BC1A8BB19822C645D9649A7A78D8F25F0C33D5
+```
+
+## 改坏后的失败证据
+
+```text
+go test ./internal/evidence -run TestConsistencyAuditDetectsMutatedRow -count=1 -v
+=== RUN   TestConsistencyAuditDetectsMutatedRow
+    consistency_test.go:70: 改一行后必须返回 ErrConsistencyMismatch，得到 <nil>
+--- FAIL: TestConsistencyAuditDetectsMutatedRow (0.00s)
+FAIL
+FAIL	tellurion-data/internal/evidence	0.055s
+FAIL
+exit code: 1
+```
+
+## 还原与复绿
+
+把该行逐字节写回原样后，SHA256：
+
+```
+3831F32E37D97014DDE60837C8BC1A8BB19822C645D9649A7A78D8F25F0C33D5
+```
+
+还原前后 SHA256 相同，文件逐字节一致（byte-identical）。
+
+```text
+go test ./internal/evidence -count=1
+ok  	tellurion-data/internal/evidence	0.054s
+exit code: 0
+```
+
+结论：把「不一致即阻断」改成不阻断，具名用例必红；逐字节还原后复绿。

@@ -1,16 +1,16 @@
-# E-V21-2 · 未覆盖声明
+# E-V21-2 · 覆盖状态说明（历史声明）
 
 - 任务：D-07 `DATA-V2-W1-CONSISTENCY-AUDIT`（`I-V21.P4`）
-- 应产出的证据：`reports/v2/E-V21-2/consistency.md`（抽样比例、种子、样本数、不一致清单）
+- 当前状态：**已覆盖**。真实证据见同目录 [`consistency.md`](consistency.md) 与 `mutation.log`。
 
-## 原因
+## 原因（原未覆盖声明）
 
-W1 尚未施工 D-07：一致性审计比对的是「湖里的目标态」与「库里的实际态」，两侧都依赖
-D-03 数据集身份与 D-01 湖落盘；两侧都还空着，抽检结果没有意义。本条声明未覆盖。
+W1 施工前 D-07 未落地：一致性审计依赖湖/宽表两侧的可抽检数据与 D-01/D-03 的口径。
+该前置已满足（D-01 湖夹具与部署库同窗口真实数据，22,234 个键、抽 1,112 个、`mismatch=0`），
+`internal/evidence/consistency.go` 与 `TestConsistencyAudit` 已交付，故本条不再是未覆盖。
 
 ## 重开条件
 
-1. D-01、D-03 落地，库与湖里都有可抽检的数据集；
-2. D-07 按六字段任务单落地，生成 `consistency.md`，并通过 `TestConsistencyAudit`
-   （人为改一行目标态 → 抽检返回不一致错误且报告记录该标的/日期；全一致时 `mismatch=0`）；
-3. 破坏验证（把不一致判定改成恒通过必须红）记录进 `mutation.log`，随后删除本文件。
+若 `reports/v2/E-V21-2/consistency.md` 与 `mutation.log` 被删除或失效，或
+`go test ./internal/evidence -run TestConsistencyAudit -v` 不再覆盖「不一致即阻断」，
+则本条回到未覆盖状态，需按 D-07 六字段任务单重做。
