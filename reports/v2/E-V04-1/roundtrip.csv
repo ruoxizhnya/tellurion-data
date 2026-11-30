@@ -1,0 +1,7 @@
+case,dataset_hash,lake_content_hash,content_digest,import_hash,import_digest,same
+parquet_export_import,0e4f4ecdd53da6312f5bb08b58ce4af16508a6fb69f08f63ad54d2eb6b880df3,a07015fa861b149bf147efded67957a81b6edf869ac1e5340ca9ba2bac4315b0,f675fa2d8af722e4b0fcc01d28947980abe4e3a5d268ac2afb356bf6db35da79,0e4f4ecdd53da6312f5bb08b58ce4af16508a6fb69f08f63ad54d2eb6b880df3,f675fa2d8af722e4b0fcc01d28947980abe4e3a5d268ac2afb356bf6db35da79,true
+reverse_export_research_to_production,,,,,,rejected
+reverse_import_research_to_production,,,,,,rejected
+tampered_expected_hash,,,,,,blocked
+tampered_content_digest,,,,,,blocked
+tampered_manifest_content_hash,,,,,,blocked

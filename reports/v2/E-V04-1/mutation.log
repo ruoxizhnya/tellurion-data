@@ -113,3 +113,46 @@ mmap 视图短一字节让 TestMmapEquivalence 变红；两轮共 4 处 sha256�
 reader_mmap.go 各两处）还原后与基线逐字节一致。本日志不覆盖脚手架层
 （`TestSchemaMismatch` 只断言「拒绝写且不落文件」，未做改坏轮），也不替代
 `bench-mmap.txt` 的阈值证据。
+
+---
+
+# E-V04-1 · D-04 破坏验证留痕（Parquet 导出的双向 hash 对账）
+
+#
+# 执行日期：2026-12-01
+# 工作目录：C:\Users\ruoxi\Workspace\tellurion-data
+# 被测用例：TestBidirectionalExport（判据：导出 → 导入同 hash；两侧 hash 不一致即阻断）
+# 判据来源：v2-0-implementation-design.md E-V04-1 / E-V21-1；派单 D-04
+
+## 1. 基线（未破坏）
+
+    go test ./internal/serving -run TestBidirectionalExport -v -count=1
+    --- PASS: TestBidirectionalExport
+      E-V21-1 Parquet 双向：export_id=8dc45eaa08ee5eb2 dataset_hash=0e4f4ecd…b880df3
+        lake_content=a07015fa…15b0 digest=f675fa2d…35da79
+    exit code : 0
+    internal/serving/export.go sha256 = 4AE2415C7B47097D191D44E79F1D8AA5B911778DA8A783FFF17166E8E065F566
+
+## 2. 改坏：把导入侧的 hash 比较 `!=` 取反成 `==`（不等才算通过）
+
+    if req.ExpectedHash != "" && identity.Hash != req.ExpectedHash → identity.Hash == req.ExpectedHash
+    go test ./internal/serving -run TestBidirectionalExport -count=1
+    --- FAIL: TestBidirectionalExport（导入身份 … ≠ 导出包 …：同一 hash 被当成不等）
+    FAIL
+    exit code : 1                ← 非零退出码 = 改坏后必须红
+    判定：FAIL（「两侧 hash 不一致时阻断」这条判据不是摆设）
+    改坏后 export.go sha256 = 163839F304C979CC5BEEE9AADC136AF6A8759A4D1A62F020330C9E8259AA4B18
+
+## 3. 还原：把基线副本逐字节拷回 export.go
+
+    internal/serving/export.go sha256 = 4AE2415C7B47097D191D44E79F1D8AA5B911778DA8A783FFF17166E8E065F566
+    与第 1 节基线 sha256 完全一致 —— 逐字节还原，未做任何「等价改写」
+    --- PASS: TestBidirectionalExport
+    exit code : 0                ← 复绿
+
+## 4. 结论
+
+「改坏应红、逐字节还原后应绿」成立：hash 比较取反让 TestBidirectionalExport 变红，
+还原后与基线逐字节一致并复绿。零残留与零写入两条判据由用例自身断言（预检临时目录在
+成功/失败两条路径都断言为空；反向导出 / 反向导入前后 lake 根的文件数与字节数不变）。
+
