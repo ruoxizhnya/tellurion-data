@@ -265,8 +265,10 @@ func TestBackfill_GlobalOHLCVDoesNotUseAShareClose(t *testing.T) {
 // 建表清单与 DDL 必须互相对账：新增表忘了登记 → 红。
 func TestTableNames_MatchCreateStatements(t *testing.T) {
 	// 2026-11-12 收编财报写面（+market.stock_fundamentals）与行情面估值
-	// （+market.daily_basic）后为 25 张。
-	require.Len(t, TableNames(), 25)
+	// （+market.daily_basic）后为 25 张；2026-12-01 ADR-050 合约模型（D-14，
+	// +market.contracts / +market.term_structure_points / +market.clause_states）
+	// 后为 28 张。
+	require.Len(t, TableNames(), 28)
 
 	declared := make(map[string]struct{})
 	for _, n := range TableNames() {

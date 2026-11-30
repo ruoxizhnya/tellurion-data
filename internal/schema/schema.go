@@ -44,6 +44,8 @@ func TableNames() []string {
 		"market.adjust_baseline_changes",
 		"market.announcements",
 		"market.capital_flow",
+		"market.clause_states",
+		"market.contracts",
 		"market.daily_basic",
 		"market.dividends",
 		"market.global_ohlcv",
@@ -60,6 +62,7 @@ func TableNames() []string {
 		"market.stock_fundamentals",
 		"market.stock_sector_map",
 		"market.stocks",
+		"market.term_structure_points",
 		"market.top_list",
 		"market.trading_calendar",
 	}
