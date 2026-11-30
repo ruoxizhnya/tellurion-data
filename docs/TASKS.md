@@ -15,6 +15,15 @@ verified-by: 2026-12-01 第二数据源接入边界（`DATA-TRANSPORT-MULTI` 按
 > 本节 = 本轮（2026-11-11）台账重整时登记 / 承接的挂起项。此前已收口单的正文与施工记录全部在归档文件里；2026-11-12 收口的单（`DATA-GRACEFUL-SHUTDOWN`、`DATA-INGEST-RAW`、`DATA-INDEX-CONSTITUENTS`、`DATA-FUNDAMENTALS-READ-PUBLIC`（作废，不计完成）、`DATA-PAGINATION-ALIGN`、`DATA-REFDATA-JOB-WRITE`）已移入归档的「2026-11-12 收口」节。
 > 2026-11-30：`DATA-INDEX-CONSTITUENTS-HISTORY` 已收口并归档（历史指数成分区间回填 + `GET /index/{code}/constituents?history=1`；兑现 `DATA-INDEX-CONSTITUENTS` 的「重开条件（下一单）」）。同日补上原登记缺口：`GET /datasets/resolve` 的指数/别名解析改为与 legacy 读面同一判据（`IndexConstituentCoverage` 有派生区间且 `as_of ∈ [history_from, today]`），`pit_eligible` 不再恒 false。
 
+### DATA-V2-W0-PIT · V2.0 W0：双时点落 schema + 读面 PIT 闸门 [P0] ✅ 2026-12-01（`4701bdf`）
+
+- **① 背景与依据**：`tellurion-docs:docs/design/v2-0-implementation-design.md` §2.2 W0 的 `I-V23.P1` / `I-V30.P1` / `I-V30.P2`；ADR-049 D1（PIT 过滤在 data 读面，不在 core）。
+- **② 落点**：`internal/schema/visible_at.go`（`DualTime{EventTime, KnowledgeTime}` + 唯一谓词 `KnowledgeTimeVisibleAsOf`）、`internal/store/availability.go`（`PITGate`）、`internal/store/bars.go`（`ReadBarsAsOf`）、`internal/normalize/pit.go`、`internal/serving/{ports,aggregator,errors,export}.go`；文档 `docs/db-schema.md` §6.7 与 `docs/dataflow.md` 已同步。
+- **③ 判据**：`TestVisibleAt`（E-V23-3）、`TestPITSemantics`（E-V30-3，与 contracts `market.OHLCV.VisibleBy` 真值表逐点对账）、`TestPITGate`（E-V30-3，8 子用例）；`go build/vet/test ./... -count=1` 全 0，总覆盖 59.0%（仓门 54%）。
+- **④ 裁决**：`KnowledgeTime` 就是既有 `visible_at` 列（不另建列，同表两锚点必漂）；缺可知时间 fail-closed；`ReadBarsAsOf` 在 Go 侧逐行过闸而非 SQL 下推（缺失行必须可计数，SQL 过滤会静默丢行）；15m 仍「先聚合后过滤」（半桶不得提前放行）；G3 兼容读面 `ReadBars` 保持不过滤并注明边界。
+- **⑤ 证据**：`reports/v2/{E-V23-3,E-V30-3}/mutation.log`（谓词边界翻转 / 改用 event_time 判可见 / store 闸门改读 `Date` 四条，改坏即红、逐字节还原后复绿）。
+- **⑥ 残留（如实）**：无真 PG 腿（无 `DATA_TEST_DSN`，PG 专有分支按既有约定 skip）；`E-V30-2`（`TestPITAudit` 审计面）属 W2 `I-V30.P3`，本波不含。
+
 ### DATA-LISTING-WINDOWS · point-in-time 上市/退市窗口 [P3] ✅ 2026-11-30 事实订正收口（已实装并已有消费者）
 
 > **订正（2026-11-30）**：原文写「今天没有任何服务提供」「仍 ⏸ 的原因是没有消费者」，**两处均与代码不符**，已按实测订正并收口（原文与逐条订正移入 [`docs/archive/tasks-archive-2026-11.md`](archive/tasks-archive-2026-11.md#DATA-LISTING-WINDOWS)）。
