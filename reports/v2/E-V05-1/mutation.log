@@ -172,3 +172,35 @@ sha256 (before)   : 8B1BFF9AEE043E4E46041DA214333B7ABF07AB3B066F2D07C1592E1494B5
   sha256 (restore): 8B1BFF9AEE043E4E46041DA214333B7ABF07AB3B066F2D07C1592E1494B5D61E
   byte-identical  : True
   exit code       : 0   (expected 0)
+
+=== D-13 · DATA-V2-W1-QUALITY-GATE / mutation #8（七项统一检查表 + SLO 未接入不放行） ===
+time (local)      : 2026-12-01
+command           : go test ./internal/ingest -run TestQualityGate -count=1
+                    go test ./internal/catalog -run TestSLOWidth -count=1
+asset             : internal/ingest/gate.go、internal/catalog/slo.go
+sha256 (before)   : 0A222219FF1358FF390DDF3F6198BDFD594A9D646DEBA299BE3282A4F3E16EFB  gate.go
+                    97C1B3FD58EF40E87AABD91ED9693506317BBED9C961B68B377CF2EFFB764E81  slo.go
+
+--- 破坏 ① 质量门改成一律放行（if rule.Pass(observed) -> || true） ---
+  exit code       : 1   (expected non-zero)
+  failure         : FAIL —— TestQualityGate: 七项单项注入即拒（七项全红：门只会放行，等于没有门）
+  restore         : 从备份整文件覆盖回原路径
+  sha256 (restore): 0A222219FF1358FF390DDF3F6198BDFD594A9D646DEBA299BE3282A4F3E16EFB
+  byte-identical  : True
+  exit code       : 0   (expected 0)
+
+--- 破坏 ② 把缺失率阈值从 0.01 放水到 1.0（表口径与用例脱钩） ---
+  exit code       : 1   (expected non-zero)
+  failure         : FAIL —— TestQualityGate: 缺失率超阈值 / 多项不合格一次全报
+  restore         : 从备份整文件覆盖回原路径
+  sha256 (restore): 97C1B3FD58EF40E87AABD91ED9693506317BBED9C961B68B377CF2EFFB764E81
+  byte-identical  : True
+  exit code       : 0   (expected 0)
+
+--- 破坏 ③ 未接入资产也按数值比较（if s.Connected -> || true，等于把「没数据」读成达标） ---
+  exit code       : 1   (expected non-zero)
+  failure         : FAIL —— TestSLOWidth: 未接入资产的 SLO 一律未接入且不准入
+  restore         : 从备份整文件覆盖回原路径
+  sha256 (restore): 97C1B3FD58EF40E87AABD91ED9693506317BBED9C961B68B377CF2EFFB764E81
+  byte-identical  : True
+  exit code       : 0   (expected 0)

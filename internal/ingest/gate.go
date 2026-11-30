@@ -4,9 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
+	"tellurion-data/internal/catalog"
 	"tellurion-data/internal/normalize"
 )
 
@@ -148,3 +150,143 @@ func anchorValue(decl ConnectorDeclaration, p UnifiedDataPoint, field string) (t
 // ErrVisibleAtMissing 是取数侧 PIT 闸门的哨兵（normalize 包定义），写入侧
 // 复用同一个：缺可见时间在两条路径上都是「整批拒收」，不该有两个名字。
 var ErrVisibleAtMissing = normalize.ErrVisibleAtMissing
+
+// —— 入库质量门（`I-V05.P6` + `I-V16.P5`，W1 派单 F-5 合并） ——
+//
+// 七项统一检查表只有一张，在 `internal/catalog/slo.go`（`catalog.QualityChecklist`）：
+// 五项质量（缺失率 / 异常 / 时间戳单调 / 复权一致 / 跨源一致）+ 两项时效
+// （覆盖率 / 延迟）。入库门与 SLO 判定读同一张表，避免出现两个「缺失率」阈值。
+//
+// 本节的职责边界：
+//   - **算指标**不是本节的事：缺失率要按声明里的必填字段算、复权一致要读复权
+//     账本、跨源一致要看裁决留痕（`normalize.Reconcile` 的冲突记录），这些都在
+//     各自的腿里做，本节只接收**实测值**；
+//   - **判阈值**才是本节的事：逐项比对、任何一项不合格即整批拒收，并把项名、
+//     实测值、阈值、owner 一起写进错误 —— 「少一条进统计」与「静默降级」都不行。
+//
+// 与 `GatePoints` 的分工：`GatePoints` 是逐点的可见锚点闸门（签名与行为不动），
+// 本节是批次级质量门；两者串联时先过锚点、再过质量。
+
+// QualityMetrics 是一批数据在七项检查上的实测值（口径见检查表 Scope 列）。
+type QualityMetrics struct {
+	// MissingRate 是缺失率（必填字段为空的点 / 总点数）。
+	MissingRate float64
+	// OutlierRate 是异常率（越界或自相矛盾的点 / 总点数）。
+	OutlierRate float64
+	// TimestampBreaks 是同标的下时间倒退的次数。
+	TimestampBreaks int
+	// AdjustmentMismatches 是与复权基准账本对不上的条数。
+	AdjustmentMismatches int
+	// CrossSourceConflicts 是同键异值且没有裁决留痕的条数。
+	CrossSourceConflicts int
+	// Coverage 是覆盖率（实际到位 / 应有）。
+	Coverage float64
+	// Latency 是批次最晚可见时刻到入库时刻的间隔。
+	Latency time.Duration
+}
+
+// observed 把实测值映射到检查项；不属于七项的项返回 false（检查表加项时这里必须同步）。
+func (m QualityMetrics) observed(item catalog.QualityItem) (float64, bool) {
+	switch item {
+	case catalog.ItemMissingRate:
+		return m.MissingRate, true
+	case catalog.ItemOutlier:
+		return m.OutlierRate, true
+	case catalog.ItemTimestampMonotonic:
+		return float64(m.TimestampBreaks), true
+	case catalog.ItemAdjustmentConsistency:
+		return float64(m.AdjustmentMismatches), true
+	case catalog.ItemCrossSourceConsistency:
+		return float64(m.CrossSourceConflicts), true
+	case catalog.ItemCoverage:
+		return m.Coverage, true
+	case catalog.ItemLatency:
+		return m.Latency.Seconds(), true
+	}
+	return 0, false
+}
+
+// QualityFailure 是一项不合格的留痕（项名 + 实测值 + 阈值 + owner）。
+type QualityFailure struct {
+	// Item 是不合格的检查项。
+	Item catalog.QualityItem
+	// Observed 是实测值（按 Unit 计量）。
+	Observed float64
+	// Limit 是阈值。
+	Limit float64
+	// Direction 是达标方向。
+	Direction catalog.Direction
+	// Unit 是计量单位。
+	Unit string
+	// Owner 是该项的责任人（来自统一检查表）。
+	Owner string
+}
+
+// QualityGateError 是一次拒收的完整原因：批次 + 全部不合格项（不是只报第一条）。
+//
+// 全列出来而不是 fail-fast：一次补齐比「修一条、跑一次、再红」省得多，
+// 且评审能一眼看出这批数据到底坏在哪几处。
+type QualityGateError struct {
+	// Batch 是批次标识（调用方给，如 `daily:tushare:2026-01-15`）。
+	Batch string
+	// Failures 是不合格的项（检查表顺序）。
+	Failures []QualityFailure
+}
+
+// Error 渲染拒收原因：逐项「项名 实测 X 方向 阈值 Y（owner）」。
+func (e *QualityGateError) Error() string {
+	parts := make([]string, 0, len(e.Failures))
+	for _, f := range e.Failures {
+		parts = append(parts, fmt.Sprintf("%s 实测 %s %s 阈值 %s%s（%s）",
+			f.Item, formatObserved(f.Observed), f.Direction, formatObserved(f.Limit), unitSuffix(f.Unit), f.Owner))
+	}
+	return fmt.Sprintf("%s: 批次 %q 有 %d 项不合格 —— %s",
+		ErrQualityGate.Error(), e.Batch, len(e.Failures), strings.Join(parts, "；"))
+}
+
+// Unwrap 让 errors.Is(err, ErrQualityGate) 成立。
+func (e *QualityGateError) Unwrap() error { return ErrQualityGate }
+
+// ErrQualityGate 是批次质量门拒收的哨兵。
+var ErrQualityGate = errors.New("ingest: quality gate rejected the batch")
+
+// formatObserved 统一实测值/阈值的渲染：去掉多余的尾零，保证错误文本可断言。
+func formatObserved(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
+
+// unitSuffix 给数值补单位（比例类不补，避免「0.95比例」这种冗余）。
+func unitSuffix(unit string) string {
+	if unit == "" || unit == "比例" {
+		return ""
+	}
+	return unit
+}
+
+// EvaluateQuality 按统一检查表判定一批数据：全通过返回 nil，任一项不合格返回
+// `*QualityGateError`（errors.Is 可判 `ErrQualityGate`）。
+//
+// 检查表是唯一口径来源：本函数不持有任何阈值。表加项而 `QualityMetrics` 没跟上时
+// 直接报错（开发期错误），不让「新项默认通过」混过去。
+func EvaluateQuality(batch string, m QualityMetrics) error {
+	var failures []QualityFailure
+	for _, rule := range catalog.QualityChecklist() {
+		observed, ok := m.observed(rule.Item)
+		if !ok {
+			return fmt.Errorf("ingest: quality gate has no measurement for checklist item %q（检查表与 QualityMetrics 漂移）", rule.Item)
+		}
+		if rule.Pass(observed) {
+			continue
+		}
+		failures = append(failures, QualityFailure{
+			Item:      rule.Item,
+			Observed:  observed,
+			Limit:     rule.Limit,
+			Direction: rule.Direction,
+			Unit:      rule.Unit,
+			Owner:     rule.Owner,
+		})
+	}
+	if len(failures) == 0 {
+		return nil
+	}
+	return &QualityGateError{Batch: batch, Failures: failures}
+}
