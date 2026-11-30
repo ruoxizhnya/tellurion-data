@@ -7,3 +7,6 @@
 
 - `E-V16-2` — D-14 四类型模型：`report.md` 记四条判据与 ADR-050 §5 R2/R3/R4 落地点，`mutation.log`
   记 `CanTransitionTo` 越级放行注入的退出码与还原前后 SHA256（`TestContractModel`）
+- `E-V16-3` — D-18 PIT 三时间：`report.md` 记六条判据（最早可见时刻 / revised<announced / 非 UTC 留痕 /
+  缺 effective_at 显式降级 / 未来与日历阻断）与两条口径判断，`mutation.log` 记「静默降级」注入的
+  退出码与还原前后 SHA256（`TestPITContract`，在 `internal/normalize` 执行）

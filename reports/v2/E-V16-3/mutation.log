@@ -1,0 +1,53 @@
+# E-V16-3 破坏验证 · 2026-12-01
+
+- 判据命令：`go test ./internal/normalize -run TestPITContract -v -count=1`
+- 目标文件：`internal/normalize/pit.go`
+
+## 1. 改坏前 SHA256
+
+```
+CD32BB39A80BA8D6C703A0E961BB64D52A04048906568B1A602675257A3E857F  internal/normalize/pit.go
+```
+
+## 2. 注入的改动（缺 effective_at 的显式降级）
+
+把 `ResolveKnowledgeTimes` 末尾的降级分支
+
+```go
+if !out.EffectiveKnown {
+	out.Degraded = true
+	out.Degradation = "effective_at 未登记：…（ADR-049 D4）"
+}
+```
+
+改成 `out.Degraded = false`（静默降级，不留痕）。
+
+## 3. 改坏后：失败证据
+
+```
+--- FAIL: TestPITContract (0.00s)
+    --- FAIL: TestPITContract/missing_effective_at_degrades_explicitly (0.00s)
+        pit_contract_test.go:78:
+            	Error:      	Should be true
+            	Messages:   	缺 effective_at 必须显式降级，不得静默通过
+        pit_contract_test.go:79:
+            	Error:      	Should NOT be empty, but was
+FAIL
+FAIL	tellurion-data/internal/normalize	0.048s
+exit code : 1
+```
+
+## 4. 还原后 SHA256（与改坏前逐字节一致）
+
+```
+CD32BB39A80BA8D6C703A0E961BB64D52A04048906568B1A602675257A3E857F  internal/normalize/pit.go
+```
+
+两处 SHA256 完全相同 ⇒ 还原后与改坏前**逐字节一致**（byte-identical）。
+
+## 5. 还原后复跑（复绿）
+
+```
+ok  	tellurion-data/internal/normalize	0.049s
+exit code : 0
+```
