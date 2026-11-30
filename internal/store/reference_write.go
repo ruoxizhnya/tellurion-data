@@ -182,33 +182,34 @@ func (w *ReferenceWriter) UpsertTradingDays(ctx context.Context, days []TradingD
 	return written, nil
 }
 
-// ReplaceIndexConstituents 以「整期快照」语义替换给定指数的**当前**成分。
+// ReplaceIndexConstituentHistory 以「整指数整段历史」语义替换该指数的全部成分区间行。
 //
-// 为什么不是逐行 upsert：`market.index_constituents` 没有可用来判等的唯一键
-// （DDL 里 `in_date/out_date` 都可空，`id` 是代理键），而当前只有「指数 → 当前
-// 成分」一个口径。同一事务里：
-//   - 删掉这些指数 `out_date IS NULL` 的行（上一期当前快照）；
-//   - 插入新快照行（`in_date` = 快照日，`out_date` = NULL）。
+// 用于 `index_constituents_history` 回填作业：一次作业产出的是一组
+// `[in_date, out_date)` 区间（由相邻月末快照差分得到），同一事务内先删该指数
+// 的全部行、再整批插入。这样重跑幂等（不会累积重复区间），也不会留下上一轮
+// 已不存在于新区间集里的旧行。
 //
-// 不删 `out_date` 非空的行：那是将来补历史区间时要留的（本单不产生它）。
-// 留两期当前快照会让读面把已调出的票算回票池——本函数存在的理由就是把它
-// 换成「只有一期」。空 `index_code` / `symbol` 拒写，不静默丢掉。
-func (w *ReferenceWriter) ReplaceIndexConstituents(ctx context.Context, rows []market.IndexConstituent) (int, error) {
-	if len(rows) == 0 {
-		return 0, nil
+// 只删**这一个指数**的行：跨指数互不影响。空 `index_code` / `symbol` / 零
+// `in_date` 拒写；`out_date` 必须晚于 `in_date`（半开区间，同日进出没有意义）。
+func (w *ReferenceWriter) ReplaceIndexConstituentHistory(ctx context.Context, indexCode string, rows []market.IndexConstituent) (int, error) {
+	indexCode = strings.TrimSpace(indexCode)
+	if indexCode == "" {
+		return 0, fmt.Errorf("store: index constituent history requires index_code")
 	}
-
-	codes := make([]string, 0, 1)
-	seen := map[string]struct{}{}
+	if len(rows) == 0 {
+		return 0, fmt.Errorf("store: index constituent history for %s has no rows", indexCode)
+	}
 	for i, row := range rows {
-		if strings.TrimSpace(row.IndexCode) == "" || strings.TrimSpace(row.Symbol) == "" || row.InDate.IsZero() {
-			return 0, fmt.Errorf("store: index constituent row %d has empty index_code/symbol or zero in_date", i)
+		if strings.TrimSpace(row.IndexCode) != indexCode {
+			return 0, fmt.Errorf("store: index constituent history row %d has index_code %q, want %q", i, row.IndexCode, indexCode)
 		}
-		if _, ok := seen[row.IndexCode]; ok {
-			continue
+		if strings.TrimSpace(row.Symbol) == "" || row.InDate.IsZero() {
+			return 0, fmt.Errorf("store: index constituent history row %d has empty symbol or zero in_date", i)
 		}
-		seen[row.IndexCode] = struct{}{}
-		codes = append(codes, row.IndexCode)
+		if !row.OutDate.IsZero() && !row.OutDate.After(row.InDate) {
+			return 0, fmt.Errorf("store: index constituent history row %d out_date %s must be after in_date %s",
+				i, row.OutDate.Format("2006-01-02"), row.InDate.Format("2006-01-02"))
+		}
 	}
 
 	tx, err := w.db.BeginTx(ctx)
@@ -222,27 +223,106 @@ func (w *ReferenceWriter) ReplaceIndexConstituents(ctx context.Context, rows []m
 		}
 	}()
 
-	deleteSQL := fmt.Sprintf(`DELETE FROM %s WHERE index_code = $1 AND out_date IS NULL`,
-		w.table("index_constituents"))
-	for _, code := range codes {
-		if _, err := tx.Exec(ctx, deleteSQL, code); err != nil {
-			return 0, fmt.Errorf("store: clear current index constituents %s: %w", code, err)
-		}
+	deleteSQL := fmt.Sprintf(`DELETE FROM %s WHERE index_code = $1`, w.table("index_constituents"))
+	if _, err := tx.Exec(ctx, deleteSQL, indexCode); err != nil {
+		return 0, fmt.Errorf("store: clear index constituent history %s: %w", indexCode, err)
 	}
 
 	insertSQL := fmt.Sprintf(`INSERT INTO %s (index_code, symbol, in_date, out_date, weight)
-		VALUES ($1, $2, $3, NULL, $4)`, w.table("index_constituents"))
+		VALUES ($1, $2, $3, $4, $5)`, w.table("index_constituents"))
 	written := 0
 	for _, row := range rows {
 		if _, err := tx.Exec(ctx, insertSQL,
 			row.IndexCode,
 			row.Symbol,
 			utcDate(row.InDate),
+			nullIfZeroTime(row.OutDate),
 			nullIfZeroFloat(row.Weight),
 		); err != nil {
-			return 0, fmt.Errorf("store: insert index constituent %s/%s: %w", row.IndexCode, row.Symbol, err)
+			return 0, fmt.Errorf("store: insert index constituent history %s/%s: %w", row.IndexCode, row.Symbol, err)
 		}
 		written++
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, err
+	}
+	committed = true
+	return written, nil
+}
+
+// AdvanceIndexConstituents 把一期月末快照**增量推进**到现有区间集上。
+//
+// 为什么不再「整期替换当前行」：当前行现在是历史区间的一部分，整期替换会把
+// 回填好的 `in_date/out_date` 冲成单期快照。增量语义（同一事务）：
+//   - 本期缺席的在册行 → `out_date = snapshot`（首次观测到缺席的期日）；
+//   - 本期新出现的票 → 插入 `in_date = snapshot`、`out_date NULL`；
+//   - 两期都在的票 → 只把 `weight` 更新成本期值（`NULL` 不擦旧值）。
+//
+// 幂等：同一期快照重放时没有可关闭/可插入的行，权重写成同值；不产生新行。
+// 空 `index_code` / 零 `snapshot` / 空 `symbol` 拒写——快照日是区间的边界，
+// 静默当「今天」会让历史区间整体偏移。
+func (w *ReferenceWriter) AdvanceIndexConstituents(ctx context.Context, indexCode string, snapshot time.Time, rows []market.IndexConstituent) (int, error) {
+	indexCode = strings.TrimSpace(indexCode)
+	if indexCode == "" {
+		return 0, fmt.Errorf("store: advance index constituents requires index_code")
+	}
+	if snapshot.IsZero() {
+		return 0, fmt.Errorf("store: advance index constituents for %s requires a snapshot date", indexCode)
+	}
+	if len(rows) == 0 {
+		return 0, fmt.Errorf("store: advance index constituents for %s has no rows", indexCode)
+	}
+	symbols := make([]string, 0, len(rows))
+	for i, row := range rows {
+		if strings.TrimSpace(row.Symbol) == "" {
+			return 0, fmt.Errorf("store: advance index constituents row %d has empty symbol", i)
+		}
+		symbols = append(symbols, row.Symbol)
+	}
+
+	tx, err := w.db.BeginTx(ctx)
+	if err != nil {
+		return 0, err
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback(ctx)
+		}
+	}()
+
+	table := w.table("index_constituents")
+	closeSQL := fmt.Sprintf(`UPDATE %s SET out_date = $2::date
+		WHERE index_code = $1::text AND out_date IS NULL AND in_date <= $2::date AND symbol <> ALL($3::text[])`, table)
+	tag, err := tx.Exec(ctx, closeSQL, indexCode, utcDate(snapshot), symbols)
+	if err != nil {
+		return 0, fmt.Errorf("store: close removed index constituents %s: %w", indexCode, err)
+	}
+	written := int(tag.RowsAffected())
+
+	insertSQL := fmt.Sprintf(`INSERT INTO %s (index_code, symbol, in_date, out_date, weight)
+		SELECT $1::text, $2::text, $3::date, NULL, $4::double precision
+		WHERE NOT EXISTS (
+			SELECT 1 FROM %s WHERE index_code = $1::text AND symbol = $2::text AND out_date IS NULL
+		)`, table, table)
+	updateSQL := fmt.Sprintf(`UPDATE %s SET weight = COALESCE($3::double precision, weight)
+		WHERE index_code = $1::text AND symbol = $2::text AND out_date IS NULL`, table)
+	for _, row := range rows {
+		tag, err := tx.Exec(ctx, insertSQL,
+			indexCode, row.Symbol, utcDate(snapshot), nullIfZeroFloat(row.Weight))
+		if err != nil {
+			return 0, fmt.Errorf("store: insert new index constituent %s/%s: %w", indexCode, row.Symbol, err)
+		}
+		inserted := int(tag.RowsAffected())
+		written += inserted
+		if inserted > 0 {
+			continue
+		}
+		tag, err = tx.Exec(ctx, updateSQL, indexCode, row.Symbol, nullIfZeroFloat(row.Weight))
+		if err != nil {
+			return 0, fmt.Errorf("store: update index constituent weight %s/%s: %w", indexCode, row.Symbol, err)
+		}
+		written += int(tag.RowsAffected())
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return 0, err

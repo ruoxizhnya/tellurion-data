@@ -28,6 +28,16 @@ type TradingDay struct {
 	IsTradingDay bool
 }
 
+// IndexWeightSnapshot 是 `index_weight` 的一期月末快照（`TradeDate` 为该期
+// 发布日，`Rows` 是该期整张成分表）。
+//
+// 为什么要多期而不是只留最新一期：`market.index_constituents` 的
+// `in_date/out_date` 只能靠相邻两期差分推导——只拿一期永远写不出「何时调出」。
+type IndexWeightSnapshot struct {
+	TradeDate time.Time
+	Rows      []market.IndexConstituent
+}
+
 // DailyBasic 是 `market.daily_basic` 的一行（Tushare `daily_basic` 的估值截面）。
 //
 // 与 `market.Fundamental` 的区别是**粒度**：这里每个交易日一个截面值，
@@ -58,4 +68,6 @@ type ReferenceTransport interface {
 	FetchTradeCalendar(ctx context.Context, exchange string, start, end time.Time) ([]TradingDay, error)
 	// FetchIndexConstituents 取指数在 [start, end] 内最新一期成分（含权重）。
 	FetchIndexConstituents(ctx context.Context, indexCode string, start, end time.Time) ([]market.IndexConstituent, error)
+	// FetchIndexWeightSnapshots 取指数在 [start, end] 内的**全部**月末快照。
+	FetchIndexWeightSnapshots(ctx context.Context, indexCode string, start, end time.Time) ([]IndexWeightSnapshot, error)
 }

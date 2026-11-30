@@ -53,4 +53,14 @@ type LegacyReader interface {
 	Stock(ctx context.Context, symbol string) (market.Stock, bool, error)
 	// IndexConstituents 返回 indexCode 在 asOf 当日生效的成分（in_date/out_date 半开区间）。
 	IndexConstituents(ctx context.Context, indexCode string, asOf time.Time) ([]market.IndexConstituent, error)
+	// IndexConstituentHistory 返回 indexCode 的全部成分区间行（in_date 升序）。
+	//
+	// 与 `IndexConstituents` 的区别：不做 as_of 过滤。调用方（票池解析）要按
+	// 回测区间自己筛时点成分时用它——只拿「今天」的一期就无法还原历史票池。
+	IndexConstituentHistory(ctx context.Context, indexCode string) ([]market.IndexConstituent, error)
+	// IndexConstituentCoverage 返回该指数区间数据的起点与「是否已派生历史区间」。
+	//
+	// ok=false = 该指数只有单期快照（没有 `out_date` 非空的行），不能按历史
+	// as_of 还原；ok=true 才有资格在响应里报 `pit_eligible: true`。
+	IndexConstituentCoverage(ctx context.Context, indexCode string) (from time.Time, ok bool, err error)
 }

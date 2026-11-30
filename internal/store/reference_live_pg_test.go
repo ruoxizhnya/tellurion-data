@@ -104,3 +104,117 @@ func TestReferenceRunner_LiveDelistedStocks(t *testing.T) {
 		Scan(&sampleSymbol, &sampleDate))
 	t.Logf("D 段 %d 行；样本 %s delist_date=%s", delisted.Fetched, sampleSymbol, sampleDate.Format("2006-01-02"))
 }
+
+// 历史指数成分回填的真源 + 真写面端到端（默认 skip）。
+//
+// 跑法：
+//
+//	$env:TUSHARE_ONLINE="1"; $env:TUSHARE_TOKEN="<token>"; $env:DATABASE_URL="postgres://.../tellurion?sslmode=disable"
+//	go test ./internal/store -run TestReferenceRunner_LiveIndexConstituentHistory -v
+//
+// 它证明三件事，全部走正常作业路径（tushare → 差分 → ReferenceWriter）：
+//   - 给定月末日期，库内 as_of 解析出的成分与 Tushare 原始快照**逐条**相等
+//     （symbol 集合 + 权重）；
+//   - 跨月调出/调入体现在 `in_date` / `out_date` 上（6 月调仓期必变动）；
+//   - 重跑幂等（区间行数不翻倍）。
+//
+// 写面隔离在临时 schema，不写部署库 `market.*`。
+func TestReferenceRunner_LiveIndexConstituentHistory(t *testing.T) {
+	if os.Getenv("TUSHARE_ONLINE") != "1" {
+		t.Skip("set TUSHARE_ONLINE=1 to hit api.tushare.pro")
+	}
+	token := strings.TrimSpace(os.Getenv("TUSHARE_TOKEN"))
+	if token == "" {
+		t.Skip("TUSHARE_TOKEN is required")
+	}
+
+	pool := pgPool(t)
+	scratch := scratchSchema(t, pool)
+	writer, err := store.NewReferenceWriter(store.PoolWriteDB(pool), store.Options{MarketSchema: scratch})
+	require.NoError(t, err)
+	client := tushare.NewDefault(token)
+	runner := &syncjob.ReferenceRunner{Transport: client, Writer: writer}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+
+	const indexCode = "000300.SH"
+	params := map[string]any{
+		"index_code": indexCode,
+		"start_date": "2021-01-01",
+		"end_date":   "2021-06-30",
+	}
+	res, err := runner.Execute(ctx, syncjob.Job{
+		JobType: syncjob.JobTypeIndexConstituentsHistory,
+		Params:  params,
+	})
+	require.NoError(t, err)
+	require.Greater(t, res.Persisted, 300, "回填结果应远多于单期 300 行（含调出区间）")
+	assert.Equal(t, res.Fetched, res.Persisted)
+
+	asOf := time.Date(2021, 6, 30, 0, 0, 0, 0, time.UTC)
+	stored := map[string]float64{}
+	rows, err := pool.Query(ctx, "SELECT symbol, COALESCE(weight, 0) FROM "+scratch+`.index_constituents
+		WHERE index_code = $1 AND in_date <= $2 AND (out_date IS NULL OR out_date > $2)`,
+		indexCode, asOf)
+	require.NoError(t, err)
+	for rows.Next() {
+		var symbol string
+		var weight float64
+		require.NoError(t, rows.Scan(&symbol, &weight))
+		stored[symbol] = weight
+	}
+	require.NoError(t, rows.Err())
+	rows.Close()
+
+	raw, err := client.FetchIndexConstituents(ctx, indexCode, asOf, asOf)
+	require.NoError(t, err)
+	require.NotEmpty(t, raw)
+
+	rawSymbols := make(map[string]float64, len(raw))
+	for _, row := range raw {
+		rawSymbols[row.Symbol] = row.Weight
+	}
+	assert.Equal(t, len(rawSymbols), len(stored),
+		"as_of %s 的成分条数必须与 Tushare 原始快照一致", asOf.Format("2006-01-02"))
+	for symbol, rawWeight := range rawSymbols {
+		storedWeight, ok := stored[symbol]
+		if !assert.True(t, ok, "%s 在 Tushare 快照内但库内解析缺失", symbol) {
+			continue
+		}
+		if rawWeight != 0 {
+			assert.InDelta(t, rawWeight, storedWeight, 1e-9, "%s 权重与 Tushare 原值不一致", symbol)
+		}
+	}
+
+	// 跨月变动：6 月调仓期至少一进一出，边界必须落在快照日上。
+	var entered, exited int
+	require.NoError(t, pool.QueryRow(ctx,
+		"SELECT count(*) FILTER (WHERE in_date = $2), count(*) FILTER (WHERE out_date = $2) FROM "+
+			scratch+".index_constituents WHERE index_code = $1", indexCode, asOf).
+		Scan(&entered, &exited))
+	assert.Greater(t, entered, 0, "6 月末应有新进入的区间（in_date = 快照日）")
+	assert.Greater(t, exited, 0, "6 月末应有被调出的区间（out_date = 快照日）")
+
+	// 最早区间不得早于回填窗口内第一期快照（不把「未知」写成「2021-01-01」）。
+	var earliest time.Time
+	require.NoError(t, pool.QueryRow(ctx,
+		"SELECT min(in_date) FROM "+scratch+".index_constituents WHERE index_code = $1", indexCode).Scan(&earliest))
+	assert.Equal(t, "2021-01-29", earliest.Format("2006-01-02"))
+
+	// 重跑幂等：区间行数不变。
+	var before int
+	require.NoError(t, pool.QueryRow(ctx,
+		"SELECT count(*) FROM "+scratch+".index_constituents WHERE index_code = $1", indexCode).Scan(&before))
+	_, err = runner.Execute(ctx, syncjob.Job{
+		JobType: syncjob.JobTypeIndexConstituentsHistory,
+		Params:  params,
+	})
+	require.NoError(t, err)
+	var after int
+	require.NoError(t, pool.QueryRow(ctx,
+		"SELECT count(*) FROM "+scratch+".index_constituents WHERE index_code = $1", indexCode).Scan(&after))
+	assert.Equal(t, before, after, "重跑必须幂等，不许追加重复区间")
+	t.Logf("回填 %s 2021-01..2021-06：区间 %d 行；as_of 2021-06-30 成分 %d；6 月末进 %d / 出 %d",
+		indexCode, before, len(stored), entered, exited)
+}

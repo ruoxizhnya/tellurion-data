@@ -17,6 +17,7 @@ type fakeReferenceTransport struct {
 	stocks       []market.Stock
 	days         []ingest.TradingDay
 	rows         []market.IndexConstituent
+	snapshots    []ingest.IndexWeightSnapshot
 	fundamentals []market.Fundamental
 	fundBySymbol map[string][]market.Fundamental
 	dailyBasic   []ingest.DailyBasic
@@ -59,6 +60,13 @@ func (f *fakeReferenceTransport) FetchIndexConstituents(_ context.Context, index
 	return f.rows, f.err
 }
 
+func (f *fakeReferenceTransport) FetchIndexWeightSnapshots(_ context.Context, indexCode string, start, end time.Time) ([]ingest.IndexWeightSnapshot, error) {
+	f.gotIndexCode = indexCode
+	f.gotStart = start
+	f.gotEnd = end
+	return f.snapshots, f.err
+}
+
 func (f *fakeReferenceTransport) FetchFundamentalsRange(_ context.Context, symbol, startPeriod, endPeriod string) ([]market.Fundamental, error) {
 	f.gotFundSymbol = symbol
 	f.fundSymbols = append(f.fundSymbols, symbol)
@@ -91,6 +99,10 @@ type fakeReferenceWriter struct {
 	stocks       []market.Stock
 	days         []store.TradingDay
 	rows         []market.IndexConstituent
+	historyRows  []market.IndexConstituent
+	historyCode  string
+	advancedCode string
+	advancedAt   time.Time
 	fundamentals []market.Fundamental
 	dailyBasic   []store.DailyBasic
 }
@@ -105,8 +117,16 @@ func (f *fakeReferenceWriter) UpsertTradingDays(_ context.Context, days []store.
 	return len(days), nil
 }
 
-func (f *fakeReferenceWriter) ReplaceIndexConstituents(_ context.Context, rows []market.IndexConstituent) (int, error) {
+func (f *fakeReferenceWriter) AdvanceIndexConstituents(_ context.Context, indexCode string, snapshot time.Time, rows []market.IndexConstituent) (int, error) {
+	f.advancedCode = indexCode
+	f.advancedAt = snapshot
 	f.rows = rows
+	return len(rows), nil
+}
+
+func (f *fakeReferenceWriter) ReplaceIndexConstituentHistory(_ context.Context, indexCode string, rows []market.IndexConstituent) (int, error) {
+	f.historyCode = indexCode
+	f.historyRows = rows
 	return len(rows), nil
 }
 
@@ -258,8 +278,135 @@ func TestReferenceRunner_IndexConstituentsDefaultsAndReportsCounts(t *testing.T)
 	if res.Fetched != 2 || res.Persisted != 2 || res.DataType != JobTypeIndexConstituents {
 		t.Fatalf("result = %+v", res)
 	}
+	if wr.advancedCode != "000300.SH" || !wr.advancedAt.Equal(time.Date(2026, 10, 31, 0, 0, 0, 0, time.UTC)) {
+		t.Fatalf("advance = %q @ %s, want 000300.SH @ 2026-10-31", wr.advancedCode, wr.advancedAt)
+	}
 	if len(wr.rows) != 2 || wr.rows[0].Symbol != "600519.SH" {
 		t.Fatalf("writer did not receive rows: %+v", wr.rows)
+	}
+}
+
+// 混期行必须拒收：拿两期并集当一期推进会永远关不掉调出票。
+func TestReferenceRunner_IndexConstituentsRejectsMixedSnapshots(t *testing.T) {
+	tr := &fakeReferenceTransport{rows: []market.IndexConstituent{
+		{IndexCode: "000300.SH", Symbol: "600519.SH", InDate: time.Date(2026, 10, 31, 0, 0, 0, 0, time.UTC)},
+		{IndexCode: "000300.SH", Symbol: "000001.SZ", InDate: time.Date(2026, 9, 30, 0, 0, 0, 0, time.UTC)},
+	}}
+	runner := &ReferenceRunner{Transport: tr, Writer: &fakeReferenceWriter{}}
+	if _, err := runner.Execute(context.Background(), Job{
+		JobType: JobTypeIndexConstituents,
+		Params:  map[string]any{"index_code": "000300.SH"},
+	}); err == nil {
+		t.Fatal("mixed snapshot dates must fail, got nil")
+	}
+}
+
+// index_constituents_history：多期快照差分 → 区间行整段替换。
+func TestReferenceRunner_IndexConstituentsHistoryDerivesIntervals(t *testing.T) {
+	first := time.Date(2021, 1, 29, 0, 0, 0, 0, time.UTC)
+	second := time.Date(2021, 2, 26, 0, 0, 0, 0, time.UTC)
+	tr := &fakeReferenceTransport{snapshots: []ingest.IndexWeightSnapshot{
+		{TradeDate: first, Rows: []market.IndexConstituent{
+			{IndexCode: "000300.SH", Symbol: "600519.SH", InDate: first, Weight: 3.1},
+			{IndexCode: "000300.SH", Symbol: "000001.SZ", InDate: first, Weight: 1.0},
+		}},
+		{TradeDate: second, Rows: []market.IndexConstituent{
+			{IndexCode: "000300.SH", Symbol: "600519.SH", InDate: second, Weight: 3.2},
+			{IndexCode: "000300.SH", Symbol: "600000.SH", InDate: second, Weight: 2.0},
+		}},
+	}}
+	wr := &fakeReferenceWriter{}
+	runner := &ReferenceRunner{Transport: tr, Writer: wr}
+
+	res, err := runner.Execute(context.Background(), Job{
+		JobType: JobTypeIndexConstituentsHistory,
+		Params: map[string]any{
+			"index_code": "000300.SH",
+			"start_date": "2021-01-01",
+			"end_date":   "2021-02-28",
+		},
+	})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if tr.gotIndexCode != "000300.SH" ||
+		tr.gotStart.Format("2006-01-02") != "2021-01-01" ||
+		tr.gotEnd.Format("2006-01-02") != "2021-02-28" {
+		t.Fatalf("window = %q %s..%s", tr.gotIndexCode,
+			tr.gotStart.Format("2006-01-02"), tr.gotEnd.Format("2006-01-02"))
+	}
+	if res.DataType != JobTypeIndexConstituentsHistory || res.Fetched != 3 || res.Persisted != 3 {
+		t.Fatalf("result = %+v", res)
+	}
+	if wr.historyCode != "000300.SH" || len(wr.historyRows) != 3 {
+		t.Fatalf("history write = %q %+v", wr.historyCode, wr.historyRows)
+	}
+	bySymbol := map[string]market.IndexConstituent{}
+	for _, row := range wr.historyRows {
+		bySymbol[row.Symbol] = row
+	}
+	if got := bySymbol["600519.SH"]; !got.InDate.Equal(first) || !got.OutDate.IsZero() || got.Weight != 3.2 {
+		t.Fatalf("600519.SH = %+v, want open interval from %s with latest weight", got, first)
+	}
+	if got := bySymbol["000001.SZ"]; !got.InDate.Equal(first) || !got.OutDate.Equal(second) {
+		t.Fatalf("000001.SZ = %+v, want [%s, %s)", got, first, second)
+	}
+	if got := bySymbol["600000.SH"]; !got.InDate.Equal(second) || !got.OutDate.IsZero() {
+		t.Fatalf("600000.SH = %+v, want open interval from %s", got, second)
+	}
+}
+
+// 历史作业的参数不给默认窗口：缺 start/end 直接拒（避免误触发写满整表）。
+func TestReferenceRunner_IndexConstituentsHistoryRequiresWindow(t *testing.T) {
+	runner := &ReferenceRunner{Transport: &fakeReferenceTransport{}, Writer: &fakeReferenceWriter{}}
+	for name, params := range map[string]map[string]any{
+		"missing window":  {"index_code": "000300.SH"},
+		"missing code":    {"start_date": "2021-01-01", "end_date": "2021-12-31"},
+		"window reversed": {"index_code": "000300.SH", "start_date": "2021-12-31", "end_date": "2021-01-01"},
+		"bad start_date":  {"index_code": "000300.SH", "start_date": "not-a-date", "end_date": "2021-12-31"},
+	} {
+		_, err := runner.Execute(context.Background(), Job{JobType: JobTypeIndexConstituentsHistory, Params: params})
+		if !errors.Is(err, ErrInvalidParams) {
+			t.Fatalf("%s: err = %v, want ErrInvalidParams", name, err)
+		}
+	}
+}
+
+// 取数失败要把上下文带出来（不是裸 err）。
+func TestReferenceRunner_IndexConstituentsHistoryWrapsTransportError(t *testing.T) {
+	runner := &ReferenceRunner{
+		Transport: &fakeReferenceTransport{err: errors.New("boom")},
+		Writer:    &fakeReferenceWriter{},
+	}
+	_, err := runner.Execute(context.Background(), Job{
+		JobType: JobTypeIndexConstituentsHistory,
+		Params: map[string]any{
+			"index_code": "000300.SH",
+			"start_date": "2021-01-01",
+			"end_date":   "2021-01-31",
+		},
+	})
+	if err == nil || !strings.Contains(err.Error(), "reference index constituents history: fetch") {
+		t.Fatalf("err = %v, want wrapped fetch context", err)
+	}
+}
+
+// singleSnapshotDate 的边界：空批、零 in_date、混期都必须拒。
+func TestSingleSnapshotDateRejectsInvalidSnapshots(t *testing.T) {
+	if _, err := singleSnapshotDate("000300.SH", nil); err == nil {
+		t.Fatal("empty rows must fail")
+	}
+	zero := []market.IndexConstituent{{IndexCode: "000300.SH", Symbol: "600519.SH"}}
+	if _, err := singleSnapshotDate("000300.SH", zero); err == nil {
+		t.Fatal("zero in_date must fail")
+	}
+	first := time.Date(2021, 1, 29, 0, 0, 0, 0, time.UTC)
+	mixed := []market.IndexConstituent{
+		{IndexCode: "000300.SH", Symbol: "600519.SH", InDate: first},
+		{IndexCode: "000300.SH", Symbol: "000001.SZ", InDate: first.AddDate(0, 1, 0)},
+	}
+	if _, err := singleSnapshotDate("000300.SH", mixed); err == nil {
+		t.Fatal("mixed snapshots must fail")
 	}
 }
 

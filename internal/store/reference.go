@@ -187,3 +187,59 @@ func (s *Store) IndexConstituents(ctx context.Context, indexCode string, asOf ti
 	}
 	return out, nil
 }
+
+// IndexConstituentHistory 实现 `serving.LegacyReader`：该指数的全部区间行。
+//
+// 按 `(in_date, symbol)` 排序而不是 `symbol`：调用方要按回测区间筛，按进入
+// 时间排能让「同一只票多次进出」的区间顺序稳定，也便于对拍。
+func (s *Store) IndexConstituentHistory(ctx context.Context, indexCode string) ([]market.IndexConstituent, error) {
+	sql := `SELECT id, index_code, symbol, in_date, out_date, COALESCE(weight, 0)
+		FROM ` + s.table("index_constituents") + `
+		WHERE index_code = $1
+		ORDER BY in_date, symbol, out_date`
+
+	out := make([]market.IndexConstituent, 0, 320)
+	err := s.scanAll(ctx, sql, []any{indexCode}, func(rows Rows) error {
+		var (
+			c       market.IndexConstituent
+			inDate  *time.Time
+			outDate *time.Time
+		)
+		if err := rows.Scan(&c.ID, &c.IndexCode, &c.Symbol, &inDate, &outDate, &c.Weight); err != nil {
+			return err
+		}
+		c.InDate = deref(inDate)
+		c.OutDate = deref(outDate)
+		out = append(out, c)
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("store: read index constituent history %s: %w", indexCode, err)
+	}
+	return out, nil
+}
+
+// IndexConstituentCoverage 实现 `serving.LegacyReader`：区间数据起点 + 是否已派生历史。
+//
+// `ok` 的判据是有没有 `out_date` 非空的行——只有单期快照时所有行都开着，
+// 此时按历史 as_of 读到的不一定是真实成分，不能报 PIT 可用。
+func (s *Store) IndexConstituentCoverage(ctx context.Context, indexCode string) (time.Time, bool, error) {
+	sql := `SELECT min(in_date), bool_or(out_date IS NOT NULL)
+		FROM ` + s.table("index_constituents") + `
+		WHERE index_code = $1`
+
+	var (
+		earliest   *time.Time
+		hasHistory *bool
+	)
+	err := s.scanAll(ctx, sql, []any{indexCode}, func(rows Rows) error {
+		return rows.Scan(&earliest, &hasHistory)
+	})
+	if err != nil {
+		return time.Time{}, false, fmt.Errorf("store: read index constituent coverage %s: %w", indexCode, err)
+	}
+	if earliest == nil || hasHistory == nil || !*hasHistory {
+		return time.Time{}, false, nil
+	}
+	return *earliest, true, nil
+}

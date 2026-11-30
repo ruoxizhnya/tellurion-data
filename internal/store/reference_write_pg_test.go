@@ -88,59 +88,109 @@ func TestReferenceWriter_PG_UpsertTradingDaysOverwritesOpenFlag(t *testing.T) {
 	assert.Equal(t, 1, count, "upsert must not duplicate the row")
 }
 
-// 整期快照替换的真库腿：验证 SQL 本身（DELETE ... out_date IS NULL + INSERT）
-// 真的只替换当前行，且不碰历史区间行。
-func TestReferenceWriter_PG_ReplaceIndexConstituentsKeepsOnlyCurrentSnapshot(t *testing.T) {
+// 历史区间整段替换的真库腿：区间行（含 out_date）真的落库、重跑幂等、
+// 且只清这一个指数（另一个指数的行不受影响）。
+func TestReferenceWriter_PG_ReplaceIndexConstituentHistoryIsIdempotentPerIndex(t *testing.T) {
 	pool := pgPool(t)
 	scratch := scratchSchema(t, pool)
 	writer, err := store.NewReferenceWriter(store.PoolWriteDB(pool), store.Options{MarketSchema: scratch})
 	require.NoError(t, err)
 	ctx := context.Background()
 
-	// 历史区间行（out_date 非空）：替换当前快照不得删它。
 	_, err = pool.Exec(ctx, "INSERT INTO "+scratch+
 		`.index_constituents (index_code, symbol, in_date, out_date, weight)
-		 VALUES ('000300.SH', '600000.SH', '2020-01-01', '2020-06-30', 1.0)`)
+		 VALUES ('000905.SH', '600000.SH', '2020-01-01', NULL, 1.0)`)
 	require.NoError(t, err)
 
-	first := time.Date(2026, 9, 30, 0, 0, 0, 0, time.UTC)
-	written, err := writer.ReplaceIndexConstituents(ctx, []market.IndexConstituent{
-		{IndexCode: "000300.SH", Symbol: "600519.SH", InDate: first, Weight: 3.1},
-		{IndexCode: "000300.SH", Symbol: "000001.SZ", InDate: first, Weight: 1.0},
+	start := time.Date(2021, 1, 29, 0, 0, 0, 0, time.UTC)
+	end := time.Date(2021, 7, 30, 0, 0, 0, 0, time.UTC)
+	rows := []market.IndexConstituent{
+		{IndexCode: "000300.SH", Symbol: "600519.SH", InDate: start, Weight: 3.1},
+		{IndexCode: "000300.SH", Symbol: "000001.SZ", InDate: start, OutDate: end, Weight: 1.0},
+		{IndexCode: "000300.SH", Symbol: "600000.SH", InDate: end, Weight: 2.0},
+	}
+	written, err := writer.ReplaceIndexConstituentHistory(ctx, "000300.SH", rows)
+	require.NoError(t, err)
+	assert.Equal(t, 3, written)
+
+	// 重跑同参数：行集不翻倍（幂等）。
+	written, err = writer.ReplaceIndexConstituentHistory(ctx, "000300.SH", rows)
+	require.NoError(t, err)
+	assert.Equal(t, 3, written)
+
+	var total int
+	require.NoError(t, pool.QueryRow(ctx,
+		"SELECT count(*) FROM "+scratch+".index_constituents WHERE index_code = '000300.SH'").Scan(&total))
+	assert.Equal(t, 3, total, "rerun must replace, not append")
+
+	// 期末时点：600519.SH（开放）+ 600000.SH（7-30 进入）；000001.SZ 已在 7-30 调出。
+	var atEnd int
+	require.NoError(t, pool.QueryRow(ctx,
+		"SELECT count(*) FROM "+scratch+`.index_constituents
+		 WHERE index_code = '000300.SH' AND in_date <= '2021-07-30'
+		   AND (out_date IS NULL OR out_date > '2021-07-30')`).Scan(&atEnd))
+	assert.Equal(t, 2, atEnd)
+
+	// 另一个指数不受整段替换影响。
+	var other int
+	require.NoError(t, pool.QueryRow(ctx,
+		"SELECT count(*) FROM "+scratch+".index_constituents WHERE index_code = '000905.SH'").Scan(&other))
+	assert.Equal(t, 1, other)
+}
+
+// 增量推进的真库腿：新增插入、调出补 out_date、存量更新权重；同期重放幂等。
+func TestReferenceWriter_PG_AdvanceIndexConstituentsDerivesIntervals(t *testing.T) {
+	pool := pgPool(t)
+	scratch := scratchSchema(t, pool)
+	writer, err := store.NewReferenceWriter(store.PoolWriteDB(pool), store.Options{MarketSchema: scratch})
+	require.NoError(t, err)
+	ctx := context.Background()
+
+	snap1 := time.Date(2026, 9, 30, 0, 0, 0, 0, time.UTC)
+	snap2 := time.Date(2026, 10, 31, 0, 0, 0, 0, time.UTC)
+	_, err = writer.AdvanceIndexConstituents(ctx, "000300.SH", snap1, []market.IndexConstituent{
+		{IndexCode: "000300.SH", Symbol: "600519.SH", InDate: snap1, Weight: 3.1},
+		{IndexCode: "000300.SH", Symbol: "000001.SZ", InDate: snap1, Weight: 1.0},
 	})
 	require.NoError(t, err)
-	assert.Equal(t, 2, written)
 
-	// 第二期：000001.SZ 被调出，600519.SH 权重变化。
-	second := time.Date(2026, 10, 31, 0, 0, 0, 0, time.UTC)
-	written, err = writer.ReplaceIndexConstituents(ctx, []market.IndexConstituent{
-		{IndexCode: "000300.SH", Symbol: "600519.SH", InDate: second, Weight: 3.2},
+	// 第二期：000001.SZ 调出，600519.SH 权重变，600000.SH 新进。
+	_, err = writer.AdvanceIndexConstituents(ctx, "000300.SH", snap2, []market.IndexConstituent{
+		{IndexCode: "000300.SH", Symbol: "600519.SH", InDate: snap2, Weight: 3.2},
+		{IndexCode: "000300.SH", Symbol: "600000.SH", InDate: snap2, Weight: 2.0},
 	})
 	require.NoError(t, err)
-	assert.Equal(t, 1, written)
 
-	var current int
-	require.NoError(t, pool.QueryRow(ctx,
-		"SELECT count(*) FROM "+scratch+".index_constituents WHERE index_code = '000300.SH' AND out_date IS NULL").
-		Scan(&current))
-	assert.Equal(t, 1, current, "previous current snapshot must be replaced, not appended")
-
-	var symbol string
-	var inDate time.Time
-	var weight float64
-	require.NoError(t, pool.QueryRow(ctx,
-		"SELECT symbol, in_date, weight FROM "+scratch+
-			".index_constituents WHERE index_code = '000300.SH' AND out_date IS NULL").
-		Scan(&symbol, &inDate, &weight))
-	assert.Equal(t, "600519.SH", symbol)
-	assert.Equal(t, "2026-10-31", inDate.Format("2006-01-02"))
-	assert.InDelta(t, 3.2, weight, 1e-9)
-
-	var history int
+	var openCount int
 	require.NoError(t, pool.QueryRow(ctx,
 		"SELECT count(*) FROM "+scratch+
-			".index_constituents WHERE symbol = '600000.SH' AND out_date IS NOT NULL").Scan(&history))
-	assert.Equal(t, 1, history, "historical interval rows must survive a current-snapshot replace")
+			".index_constituents WHERE index_code = '000300.SH' AND out_date IS NULL").Scan(&openCount))
+	assert.Equal(t, 2, openCount, "second snapshot leaves exactly two open rows")
+
+	var outDate time.Time
+	require.NoError(t, pool.QueryRow(ctx,
+		"SELECT out_date FROM "+scratch+
+			".index_constituents WHERE index_code = '000300.SH' AND symbol = '000001.SZ'").Scan(&outDate))
+	assert.Equal(t, "2026-10-31", outDate.Format("2006-01-02"), "removed symbol must be closed at the next snapshot")
+
+	var weight float64
+	require.NoError(t, pool.QueryRow(ctx,
+		"SELECT weight FROM "+scratch+
+			".index_constituents WHERE index_code = '000300.SH' AND symbol = '600519.SH' AND out_date IS NULL").
+		Scan(&weight))
+	assert.InDelta(t, 3.2, weight, 1e-9, "surviving symbol keeps one open row with latest weight")
+
+	// 同期重放：不新增行。
+	_, err = writer.AdvanceIndexConstituents(ctx, "000300.SH", snap2, []market.IndexConstituent{
+		{IndexCode: "000300.SH", Symbol: "600519.SH", InDate: snap2, Weight: 3.2},
+		{IndexCode: "000300.SH", Symbol: "600000.SH", InDate: snap2, Weight: 2.0},
+	})
+	require.NoError(t, err)
+
+	var total int
+	require.NoError(t, pool.QueryRow(ctx,
+		"SELECT count(*) FROM "+scratch+".index_constituents WHERE index_code = '000300.SH'").Scan(&total))
+	assert.Equal(t, 3, total, "replaying the same snapshot must not append rows")
 }
 
 // 财报的真库腿：`ann_date` 落库、生成列 `available_date` 按它取值；

@@ -1,18 +1,20 @@
 package syncjob
 
-// 参考数据同步：`stocks` / `trading_calendar` / `index_constituents` / `fundamentals` / `daily_basic`。
+// 参考数据同步：`stocks` / `trading_calendar` / `index_constituents` /
+// `index_constituents_history` / `fundamentals` / `daily_basic`。
 //
 // 为什么旁路 ETL：见 `internal/store/reference_write.go` 的头注释。这些表
 // 是 C 集参照数据，没有 visible_at 锚点，走不了
 // `FetchRequestFromParams → Pipeline → BulkInsert` 那条链。
 //
-// 作业类型因此是五个**保留字面值**：
+// 作业类型因此是六个**保留字面值**：
 //
-//	`stocks`             → FetchStocks + UpsertStocks
-//	`trading_calendar`   → FetchTradeCalendar + UpsertTradingDays
-//	`index_constituents` → FetchIndexConstituents + ReplaceIndexConstituents
-//	`fundamentals`       → FetchFundamentalsRange + UpsertFundamentals
-//	`daily_basic`        → FetchDailyBasicRange + UpsertDailyBasic
+//	`stocks`                     → FetchStocks + UpsertStocks
+//	`trading_calendar`           → FetchTradeCalendar + UpsertTradingDays
+//	`index_constituents`         → FetchIndexConstituents + AdvanceIndexConstituents
+//	`index_constituents_history` → FetchIndexWeightSnapshots + 差分 + ReplaceIndexConstituentHistory
+//	`fundamentals`               → FetchFundamentalsRange + UpsertFundamentals
+//	`daily_basic`                → FetchDailyBasicRange + UpsertDailyBasic
 //
 // 判定发生在 `Runner.Execute` 的最前面；命中即走本文件，不经过
 // `FetchRequestFromParams` 的 data_type 一致性校验（那层只属于点位管线）。
@@ -35,17 +37,19 @@ import (
 
 // 参考数据作业类型（保留字面值；`fundamentals` 与 data_type 同名，参考腿优先）。
 const (
-	JobTypeStocks            = "stocks"
-	JobTypeTradingCalendar   = "trading_calendar"
-	JobTypeIndexConstituents = "index_constituents"
-	JobTypeFundamentals      = "fundamentals"
-	JobTypeDailyBasic        = "daily_basic"
+	JobTypeStocks                   = "stocks"
+	JobTypeTradingCalendar          = "trading_calendar"
+	JobTypeIndexConstituents        = "index_constituents"
+	JobTypeIndexConstituentsHistory = "index_constituents_history"
+	JobTypeFundamentals             = "fundamentals"
+	JobTypeDailyBasic               = "daily_basic"
 )
 
 // IsReferenceJobType 判断一个 job_type 是否属于参考数据腿。
 func IsReferenceJobType(jobType string) bool {
 	switch jobType {
-	case JobTypeStocks, JobTypeTradingCalendar, JobTypeIndexConstituents, JobTypeFundamentals, JobTypeDailyBasic:
+	case JobTypeStocks, JobTypeTradingCalendar, JobTypeIndexConstituents,
+		JobTypeIndexConstituentsHistory, JobTypeFundamentals, JobTypeDailyBasic:
 		return true
 	default:
 		return false
@@ -57,6 +61,7 @@ type ReferenceTransport interface {
 	FetchStocks(ctx context.Context, exchange, listStatus string) ([]market.Stock, error)
 	FetchTradeCalendar(ctx context.Context, exchange string, start, end time.Time) ([]ingest.TradingDay, error)
 	FetchIndexConstituents(ctx context.Context, indexCode string, start, end time.Time) ([]market.IndexConstituent, error)
+	FetchIndexWeightSnapshots(ctx context.Context, indexCode string, start, end time.Time) ([]ingest.IndexWeightSnapshot, error)
 	FetchFundamentalsRange(ctx context.Context, symbol, startPeriod, endPeriod string) ([]market.Fundamental, error)
 	FetchDailyBasicRange(ctx context.Context, symbol, startDate, endDate string) ([]ingest.DailyBasic, error)
 }
@@ -65,7 +70,8 @@ type ReferenceTransport interface {
 type ReferenceWriter interface {
 	UpsertStocks(ctx context.Context, stocks []market.Stock) (int, error)
 	UpsertTradingDays(ctx context.Context, days []store.TradingDay) (int, error)
-	ReplaceIndexConstituents(ctx context.Context, rows []market.IndexConstituent) (int, error)
+	AdvanceIndexConstituents(ctx context.Context, indexCode string, snapshot time.Time, rows []market.IndexConstituent) (int, error)
+	ReplaceIndexConstituentHistory(ctx context.Context, indexCode string, rows []market.IndexConstituent) (int, error)
 	UpsertFundamentals(ctx context.Context, rows []market.Fundamental) (int, error)
 	UpsertDailyBasic(ctx context.Context, rows []store.DailyBasic) (int, error)
 }
@@ -98,6 +104,8 @@ func (r *ReferenceRunner) Execute(ctx context.Context, job Job) (ingest.ProcessR
 		return r.syncTradingCalendar(ctx, job)
 	case JobTypeIndexConstituents:
 		return r.syncIndexConstituents(ctx, job)
+	case JobTypeIndexConstituentsHistory:
+		return r.syncIndexConstituentsHistory(ctx, job)
 	case JobTypeFundamentals:
 		return r.syncFundamentals(ctx, job)
 	case JobTypeDailyBasic:
@@ -194,15 +202,16 @@ func (r *ReferenceRunner) syncTradingCalendar(ctx context.Context, job Job) (ing
 	}, nil
 }
 
-// syncIndexConstituents 取指数当前成分/权重并整期替换。
+// syncIndexConstituents 取指数最新一期成分/权重并**增量推进**到现有区间集。
 //
 // 参数：`index_code`（必填，如 `000300.SH`）；`start_date` / `end_date`
 // （空 = 以 `Now` 为终点回看 120 天）。窗口刻意不默认全历史：`index_weight`
 // 是月频快照，120 天保证至少覆盖一期月末；只想取更早的期时显式给区间。
 //
 // 只保留窗口内最新一期（口径见 `tushare.FetchIndexConstituents`），写面按
-// 「整期快照」替换该指数的当前成分——不做逐行 upsert（表无唯一键，
-// 见 `store.ReferenceWriter.ReplaceIndexConstituents`）。
+// 快照日推进（口径见 `store.ReferenceWriter.AdvanceIndexConstituents`）：
+// 新进插入、调出补 `out_date`、存量更新权重。不再整期删除 open 行——历史
+// 区间由 `index_constituents_history` 回填，本作业只负责往后接。
 func (r *ReferenceRunner) syncIndexConstituents(ctx context.Context, job Job) (ingest.ProcessResult, error) {
 	indexCode := strings.TrimSpace(stringField(job.Params, "index_code"))
 	if indexCode == "" {
@@ -234,7 +243,11 @@ func (r *ReferenceRunner) syncIndexConstituents(ctx context.Context, job Job) (i
 	if err != nil {
 		return ingest.ProcessResult{}, fmt.Errorf("reference index constituents: fetch: %w", err)
 	}
-	written, err := r.Writer.ReplaceIndexConstituents(ctx, rows)
+	snapshot, err := singleSnapshotDate(indexCode, rows)
+	if err != nil {
+		return ingest.ProcessResult{}, err
+	}
+	written, err := r.Writer.AdvanceIndexConstituents(ctx, indexCode, snapshot, rows)
 	if err != nil {
 		return ingest.ProcessResult{}, fmt.Errorf("reference index constituents: persist: %w", err)
 	}
@@ -244,6 +257,28 @@ func (r *ReferenceRunner) syncIndexConstituents(ctx context.Context, job Job) (i
 		Fetched:   len(rows),
 		Persisted: written,
 	}, nil
+}
+
+// singleSnapshotDate 校验一批成分行确实来自同一期快照。
+//
+// 混期会让 `AdvanceIndexConstituents` 用错误的 `in_date/out_date` 边界推进
+// 区间（例如把两期并集当成一期，调出票永远关不掉），所以这里拒收而不是取
+// 第一行的日期糊过去。
+func singleSnapshotDate(indexCode string, rows []market.IndexConstituent) (time.Time, error) {
+	if len(rows) == 0 {
+		return time.Time{}, fmt.Errorf("reference index constituents: %s: fetch returned no rows", indexCode)
+	}
+	snapshot := rows[0].InDate
+	if snapshot.IsZero() {
+		return time.Time{}, fmt.Errorf("reference index constituents: %s: row has zero in_date", indexCode)
+	}
+	for i, row := range rows {
+		if !row.InDate.Equal(snapshot) {
+			return time.Time{}, fmt.Errorf("reference index constituents: %s: row %d in_date %s differs from %s (mixed snapshots)",
+				indexCode, i, row.InDate.Format("2006-01-02"), snapshot.Format("2006-01-02"))
+		}
+	}
+	return snapshot, nil
 }
 
 // syncFundamentals 按**报告期**区间一次拉全多只票的财报并 upsert。

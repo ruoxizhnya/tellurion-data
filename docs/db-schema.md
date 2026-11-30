@@ -216,7 +216,7 @@ verified-by: 2026-11-30 文档复核（新增 v2 目标指针 / 目标增量节�
 | `dividends` | `tellurion:pkg/storage/cache.go:280`（`SaveDividendBatch`） | **补写者** | 公司行为，属行情参考数据；同 `stock` 同步腿 |
 | `splits` | `tellurion:pkg/storage/cache.go:499`（`SaveSplitBatch`） | **补写者** | 同上 |
 | `trading_calendar` | `tellurion:pkg/storage/calendar.go:21`（`SaveTradingCalendarEntry`）、`:43`（`SaveTradingCalendarBatch`） | **补写者** | 按 §6.2 属 C 集：它是 `calendar_hash` 的输入、不是观测流，**不补 `visible_at`**；补写者不等于加列 |
-| `index_constituents` | ~~`tellurion:pkg/storage/cache.go:383`（`SaveIndexConstituentBatch`）~~ | ✅ **已接管（2026-11-12，DATA-INDEX-CONSTITUENTS）** | 写者 = `store.ReferenceWriter.ReplaceIndexConstituents`（作业类型 `index_constituents`，取 Tushare `index_weight` 的**最新一期快照**，整期替换当前行）；口径与 PIT 边界见 §9.6 |
+| `index_constituents` | ~~`tellurion:pkg/storage/cache.go:383`（`SaveIndexConstituentBatch`）~~ | ✅ **已接管（2026-11-12，DATA-INDEX-CONSTITUENTS；2026-11-30 补历史区间，`DATA-INDEX-CONSTITUENTS-HISTORY`）** | 写者 = `store.ReferenceWriter.AdvanceIndexConstituents`（作业 `index_constituents`，最新一期快照增量推进）+ `ReplaceIndexConstituentHistory`（作业 `index_constituents_history`，多期快照差分后整段替换）；口径与 PIT 边界见 §9.6 |
 | `market.index_daily` | `tellurion:pkg/storage/index_daily.go:31`（`saveIndexDailySQL`） | **显式声明「只由 core 写，本仓不拥有」** | 裁决 ⑰ 明定归 core（`tellurion:docs/design/qt-decoupling/cross-repo-decision-record-2026-10-25.md` ⑰）。**2026-11-10 已施工**：本仓 DDL、`TableNames()` 条目、C 集豁免三处删除，并加守卫 `TestIndexDaily_IsNotOwnedByThisRepo`（本仓 statements 出现该表即红）——从「建表但不认领写权」收紧为「连表都不建」，因为两套 DDL 形状不同、先建表者定形 |
 | `market_activity` | `tellurion:pkg/storage/market_activity.go:35`（`saveMarketActivitySQL`） | **补写者** | B 集：写者是 core 的 `daily_basic` 同步腿（不经 `BulkInsert`）；收编那条腿时由本仓补写者接管 |
 | `ingest.raw` | ~~`tellurion:pkg/storage/ingest_raw.go:62`（`SaveRawIngest`）~~ **文件已删（`a96d836`，2026-11-08）** | ✅ **已接管（2026-11-12，ADR-0010）** | 本仓 `store.EvidenceStore` 独占写读（`POST /api/ingest/raw` / `GET /api/evidence[/{content_hash}]`）；落库前脱敏、保留期清理见 §9.5；core 只做读反代 |
@@ -269,7 +269,7 @@ verified-by: 2026-11-30 文档复核（新增 v2 目标指针 / 目标增量节�
 | `market.global_ohlcv` | 同上 | 无 |
 | `market.stocks` | `store.ReferenceWriter.UpsertStocks`（作业类型 `stocks`，`ON CONFLICT (symbol)` upsert；**旁路点位闸门**；解析契约由 fixture 钉住，缺 `delist_date` 即拒写；含 `delist_date`，见 ADR-0009 决策二） | `GET /stocks`、`GET /api/v1/stocks/{symbol}`、`GET /api/v1/stocks/listing-windows`（上市/退市窗口，2026-11-12） |
 | `market.trading_calendar` | `store.ReferenceWriter.UpsertTradingDays`（作业类型 `trading_calendar`，`ON CONFLICT (trade_date)` upsert；缺 `is_open` 即拒写；**单交易日历**，混交易所批次拒写，`exchange` 仅 provenance，见 ADR-0009） | `GET /api/v1/trading/calendar` |
-| `market.index_constituents` | `store.ReferenceWriter.ReplaceIndexConstituents`（作业类型 `index_constituents`；取 Tushare `index_weight` 最新一期快照，**整期替换当前行**，口径见 §9.6） | `GET /index/{code}/constituents`、`GET /datasets/resolve` 的 universe 判定（`pit_eligible=false`） |
+| `market.index_constituents` | `store.ReferenceWriter.AdvanceIndexConstituents`（作业 `index_constituents`，最新一期增量推进）+ `ReplaceIndexConstituentHistory`（作业 `index_constituents_history`，多期差分后整段替换；口径见 §9.6） | `GET /index/{code}/constituents`（默认按时点、`?history=1` 全区间）、`GET /datasets/resolve` 的 universe 判定（`pit_eligible` 按覆盖区间自报） |
 | `market.stock_fundamentals` | `store.ReferenceWriter.UpsertFundamentals`（作业类型 `fundamentals`；取 Tushare `fina_indicator` 按**报告期**区间拉全，`ON CONFLICT (ts_code, trade_date)` upsert，后到者覆盖非 NULL 列；`available_date` 是生成列 `COALESCE(ann_date, trade_date)`，PIT 判据靠它，见 ADR-0012） | 本仓暂无读端点；待 core 把 `GetFundamentalsPIT*` 从 `public` 切到 `market`（2026-11-12 只报不改） |
 | `market.daily_basic` | `store.ReferenceWriter.UpsertDailyBasic`（作业类型 `daily_basic`；取 Tushare `daily_basic` 按**交易日**区间逐票拉回，`ON CONFLICT (ts_code, trade_date)` upsert，后到者覆盖非 NULL 列；缺失字段落 NULL 不折 0；PIT 判据是 `trade_date`，见 ADR-0012 追加节） | 本仓暂无读端点；待 core 的 `value` 维度改读它（按 `trade_date` 对齐，`pe_ttm` 优先，2026-11-12 只报不改） |
 | `ingest.sync_jobs` | `internal/sync`（`PGStore`，11 条作业/排程端点） | 同左（`GET /api/sync/jobs*`） |
@@ -287,7 +287,7 @@ verified-by: 2026-11-30 文档复核（新增 v2 目标指针 / 目标增量节�
 | `market.market_activity` | 无 | 无 | ⏸ 挂起：B 集（`as_of` 语义）；`daily_basic` 传输可取数但写面被 `writeExcludedTypes` 排除，补 B 集写者属另一设计。重开 = B 集读消费者出现 |
 | `ingest.data_migrations` | 仅 `schema.BackfillStatements()` 哨兵（`-tags backfill`，运维执行） | 回填 guard | 不是日常写者，不计入上表 |
 
-> `market.index_constituents` 已于 2026-11-12 移出本表（重开 `DATA-INDEX-CONSTITUENTS`，写者 `ReplaceIndexConstituents`，见 §9.1 与 §9.6）。
+> `market.index_constituents` 已于 2026-11-12 移出本表（重开 `DATA-INDEX-CONSTITUENTS`；2026-11-30 起写者为 `AdvanceIndexConstituents` + `ReplaceIndexConstituentHistory`，见 §9.1 与 §9.6）。
 > `ingest.raw` 已移出本表：2026-11-12 起由本仓证据归档面接管（ADR-0010，见 §9.1 与 §9.5）。
 
 ### 9.3 与本仓相关但不属 25 张的一张表
@@ -333,36 +333,48 @@ session, sessionid, privatekey
 
 **不做回放**：归档面只提供「按内容哈希查阅一条不可变记录」。设计原文（ADR-022 §5）与 UI A-06 消费契约都只要求可查阅；回放/重放消费者若将来出现，另立 ADR，不在本表上顺手扩。
 
-### 9.6 `market.index_constituents` 口径（2026-11-12，重开 `DATA-INDEX-CONSTITUENTS`）
+### 9.6 `market.index_constituents` 口径（2026-11-30 修订：多期快照差分出区间，`DATA-INDEX-CONSTITUENTS-HISTORY`）
 
-**归属与写者**：本仓独占。写者是 `store.ReferenceWriter.ReplaceIndexConstituents`，入口是作业层 `POST /api/sync/jobs` 且 `job_type=index_constituents`（参考数据腿，旁路点位闸门，与 `stocks` / `trading_calendar` 同档）。取数面是 `tushare.Client.FetchIndexConstituents`（Tushare `index_weight`）。
+**归属与写者**：本仓独占。两个写者共用一张表（分工不同，不可互相替代）：
 
-**字段与语义**（DDL 在 `internal/schema/market.go`，`schema.TableNames()` 已登记）：
+- `store.ReferenceWriter.ReplaceIndexConstituentHistory`：作业 `index_constituents_history` 的**历史回填**（整指数整段替换）；
+- `store.ReferenceWriter.AdvanceIndexConstituents`：作业 `index_constituents` 的**当期推进**（增量，不再整期删当前行）。
+
+取数面：`tushare.Client.FetchIndexWeightSnapshots`（多期，按自然月分片）/ `FetchIndexConstituents`（窗口内最新一期）。DDL 在 `internal/schema/market.go`，`schema.TableNames()` 已登记。
+
+**字段与语义**：
 
 | 列 | 类型 | 口径 |
 |---|---|---|
 | `id` | `SERIAL` | 代理键；表上没有可用来判等的业务唯一键 |
 | `index_code` | `TEXT NOT NULL` | 指数代码，`000300.SH` 形式（`csi300` 等别名在 resolve 层展开） |
 | `symbol` | `TEXT NOT NULL` | 成分股代码，`600519.SH` 形式 |
-| `in_date` | `DATE` | **本仓写入时 = 该期快照的 `trade_date`**：我们能在这一天确认它在成分内 |
-| `out_date` | `DATE` | **本仓写入恒为 `NULL`**（当前成分）；历史区间行当前只可能来自将来补数 |
-| `weight` | `DOUBLE PRECISION` | 源端权重原值（Tushare 的**百分比**，如 `0.58` 表示 0.58%）；源端为空 ⇒ `NULL` |
+| `in_date` | `DATE` | 区间左端，**观测日**：历史回填 = 该票首次出现在月末快照的期日；窗口第一期就在池内也记为该期日（真实进入日未知，不往前编）。当期推进 = 本期快照日 |
+| `out_date` | `DATE` | 区间右端（半开 `[in_date, out_date)`）：**首次观测到它不在快照内的下一期期日**；仍在池内 = `NULL`。同一只票调出后再进入会写两行 |
+| `weight` | `DOUBLE PRECISION` | 该区间内**最后一次非空观测**的源端原值（Tushare 百分比，`0.58` = 0.58%）；不按日为权重拆段；源端为空 ⇒ `NULL` |
 
-**同步口径（只有当前快照）**：
+**历史回填口径（`index_constituents_history`）**：
 
-- `index_weight` 是**月频快照**（每期在月末交易日发布整张成分/权重表），不提供成分进出日期。
-- 窗口内返回多期时，**只保留 `trade_date` 最大的一期**，不把多期拼成区间。
-- 落库按**整期替换**：同一事务内先 `DELETE ... WHERE index_code = $1 AND out_date IS NULL`，再插入新快照行。只删当前行，`out_date` 非空的历史行不动（将来补数时留用）。
-- 空响应是**数据质量失败**（指数代码错误或无接口权限在 Tushare 侧都返回空集），作业 `failed`，不静默写 0 行。
-- 已知代价：每次同步丢弃该指数的上一期当前快照。这是「只有一期」的必然结果——留两期会让读面把已调出的票算回票池。
+- 参数**必填** `index_code` / `start_date` / `end_date`——不替调用方编窗口，回填区间直接决定哪一段历史有区间数据。
+- 相邻月末快照差分（`syncjob.DeriveIndexConstituentIntervals`）：首期出现的票开区间；下一期缺席 ⇒ `out_date = 该期日`；再出现 ⇒ 新开一行。落库后 `as_of` 解析 `in_date <= as_of AND (out_date IS NULL OR out_date > as_of)` 与该期原始快照逐条一致。
+- 写面**整指数整段替换**（同一事务：删该指数全部行 + 插入区间集）：重跑幂等、不累积重复区间，也不碰其他指数。
+- 空月规则：已结束且被完整覆盖的自然月返回 0 行 = 数据质量失败（源端应每月发布）；首尾被窗口裁掉的半月、尚未结束的当月允许为空。
+- 单次请求打满 7000 行 = 疑似截断，fail-loud（实测一次取 2021-2026 全长只回最近 24 期，所以必须按月分片）。
+
+**当期推进口径（`index_constituents`）**：
+
+- 只取窗口内最新一期（`start_date` / `end_date` 缺省 = `Now` 往前 120 天，月频下至少覆盖一期）。
+- 按快照日**增量推进**：本期缺席的在册行补 `out_date`、新进插入、两期都在的只更新 `weight`（`NULL` 不擦旧值）。同一期重放幂等。
+- 不再 `DELETE ... out_date IS NULL` 整期替换——那些当前行已是回填区间的一部分，整期删会把历史冲成单期快照。空响应仍是数据质量失败。
 
 **PIT 边界（说实话）**：
 
-- 本表**不是**完整的成分变更史，只是「最近一次观测到的成分」。因此：
-  - `GET /index/{code}/constituents` 响应固定带 `pit_eligible: false` 与 `usage: "current snapshot only; not for point-in-time backtests"`；
-  - `GET /datasets/resolve` 在按指数/别名解析票池时返回 `pit_eligible: false`（显式 `symbols` 为 `true`，因为票池由调用方给定、解析层不引入前视）；
-  - 早于快照日 `in_date` 的 `as_of` 会解析为空（`409 empty_universe`）——不知为不知，不拿今天的成分回填历史。
-- 结论：**仅供当前选股/当前票池，不用于 PIT 回测**。要做 PIT，需要多期快照差分出 `in_date/out_date` 区间，另立单（重开条件见 `docs/TASKS.md`）。
+- 粒度是**月末快照**：月内进出看不到，区间边界是观测日而不是真实生效日；权重不按日重建。能做月级 PIT 票池，不能回答「某月 15 日是否已在成分内」。
+- `GET /index/{code}/constituents` 默认仍返回该 `as_of` 生效的成分（`[in_date, out_date)` 半开），并自报口径：`pit_eligible = true` 当且仅当该指数已有派生区间（存在 `out_date` 非空行）且 `as_of ∈ [history_from, today]`；同时带 `history_from`。早于 `history_from` 解析为空——不知为不知，不拿今天的成分回填历史。
+- `?history=1` 返回**全部区间行**（不按 as_of 过滤），供票池解析方按回测区间自己筛时点成分；`pit_eligible` = 是否已有派生区间。这是 S1 出口取历史票池的读法。
+- `GET /datasets/resolve` 按指数/别名解析仍报 `pit_eligible: false`（显式 `symbols` 为 `true`）：该路径尚未按区间做 coverage 判定，属已知缺口（登记在 `docs/TASKS.md`），不在本表口径里假装已可用。
+
+**回填实绩（2026-11-30，隔离栈 15432）**：`000300.SH` / `000905.SH` / `000852.SH` 各 **487 / 1057 / 2135** 行，覆盖 2021-01-29..2026-10-30 共 59 期；`as_of` 2021-06-30 与 2026-10-30 的解析结果与 Tushare 原始快照**逐条 symbol 相等**（diff 0），2021-06-30 进 25 / 出 25。机器判定用例：`internal/store/reference_live_pg_test.go` 的 `TestReferenceRunner_LiveIndexConstituentHistory`。
 
 ### 9.7 `ingest.sync_jobs` 租约与停机口径（2026-11-12，`DATA-GRACEFUL-SHUTDOWN`）
 
@@ -420,7 +432,7 @@ session, sessionid, privatekey
 | `news` | `news_id` | 无 | `symbol` / `title` / `publish_time` NOT NULL；`source` DEFAULT `'eastmoney'` | 无 | 一致 |
 | `hot_search` | `id` | UNIQUE `(rank, snapshot_time)` | `rank` / `keyword` / `snapshot_time` NOT NULL；`source` DEFAULT `'xueqiu'` | 无 | 一致 |
 | `global_ohlcv` | `(symbol, trade_date)` | 无 | `symbol` / `trade_date` / 四价 NOT NULL；`source` DEFAULT `'yahoo_finance'` | 无 | 一致 |
-| `index_constituents` | `id` | 无 | `index_code` / `symbol` NOT NULL；`in_date` / `out_date` **列可空**（写侧 `ReplaceIndexConstituents` 拒零 `in_date`） | 无 | 一致（列宽与写侧守卫的差异是有意的） |
+| `index_constituents` | `id` | 无 | `index_code` / `symbol` NOT NULL；`in_date` / `out_date` **列可空**（写侧两个写者都拒零 `in_date`；历史写者另拒 `out_date <= in_date`） | 无 | 一致（列宽与写侧守卫的差异是有意的） |
 | `dividends` | `id` | 无 | `symbol` / `ann_date` NOT NULL | 无 | 一致 |
 | `splits` | `id` | 无 | `symbol` / `trade_date` NOT NULL；`currency` DEFAULT `'CNY'` | 无 | 一致 |
 | `market_activity` | `id` | UNIQUE `(symbol, trade_date, source)` | `symbol` / `trade_date` / `source` / `as_of` NOT NULL | `market_activity_identity_present` | 一致 |

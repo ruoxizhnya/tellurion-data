@@ -117,36 +117,79 @@ func (s *Server) handleLegacyStock(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"stock": stock})
 }
 
-// handleLegacyConstituents 是 `GET /index/{code}/constituents[?date=YYYYMMDD]`。
+// handleLegacyConstituents 是 `GET /index/{code}/constituents[?date=YYYYMMDD][&history=1]`。
 //
-// 读面必须自报口径：本仓 `market.index_constituents` 当前只有 Tushare
-// `index_weight` 的**月频当前快照**（`in_date` = 快照日、`out_date` 恒 NULL），
-// 没有完整成分变更史。因此响应固定带 `pit_eligible: false` 与一句 usage——
-// 「早于快照日的 as_of 解析为空」是可观察的行为，不是文档里的一句话；
-// 把它当历史成分做 PIT 回测会拿到幸存者偏差的结果。
+// 两种读法：
+//   - 默认（可带 `date`）：返回该时点生效的成分——`in_date <= as_of AND
+//     (out_date IS NULL OR out_date > as_of)`，与 core 旧读面「现在的成分」
+//     语义一致；
+//   - `history=1`：返回该指数的全部 `[in_date, out_date)` 区间行，供票池解析
+//     方按回测区间自己筛时点成分（只拿一期无法还原历史票池）。
+//
+// 口径自报：`pit_eligible` 不再写死。默认模式 = 该指数已有派生区间（存在
+// `out_date` 非空行）且 `as_of ∈ [history_from, today]`；历史模式 = 是否已有
+// 派生区间。即便 true，粒度也是**月末快照**——月内进出看不到，`usage` 里写明。
 func (s *Server) handleLegacyConstituents(w http.ResponseWriter, r *http.Request) {
 	if !s.legacyReady(w, s.legacy) {
 		return
 	}
-	asOf := legacyReadAsOf()
-	if raw := r.URL.Query().Get("date"); raw != "" {
-		parsed, err := time.Parse("20060102", raw)
+	code := r.PathValue("code")
+	q := r.URL.Query()
+
+	from, hasHistory, err := s.legacy.IndexConstituentCoverage(r.Context(), code)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	if q.Get("history") == "1" || strings.EqualFold(q.Get("history"), "true") {
+		items, err := s.legacy.IndexConstituentHistory(r.Context(), code)
 		if err != nil {
+			writeError(w, err)
+			return
+		}
+		body := map[string]any{
+			"constituents": items,
+			"pit_eligible": hasHistory,
+			"usage":        "monthly snapshots; membership intervals derived from adjacent month-end observations (no intra-month change dates)",
+		}
+		addConstituentCoverage(body, from, hasHistory)
+		writeJSON(w, http.StatusOK, body)
+		return
+	}
+
+	asOf := legacyReadAsOf()
+	if raw := q.Get("date"); raw != "" {
+		parsed, parseErr := time.Parse("20060102", raw)
+		if parseErr != nil {
 			writeError(w, fmt.Errorf("%w: date %q is not YYYYMMDD", serving.ErrInvalidParameter, raw))
 			return
 		}
 		asOf = parsed
 	}
-	items, err := s.legacy.IndexConstituents(r.Context(), r.PathValue("code"), asOf)
+	items, err := s.legacy.IndexConstituents(r.Context(), code, asOf)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	// PIT 可用的判据要带区间：早于 history_from 解析不出成分（未知 ≠ 空池），
+	// 晚于今天则不属于回测域；两者都不报 true。
+	pitEligible := hasHistory && !asOf.Before(from) && !asOf.After(legacyReadAsOf())
+	body := map[string]any{
 		"constituents": items,
-		"pit_eligible": false,
-		"usage":        "current snapshot only; not for point-in-time backtests",
-	})
+		"as_of":        asOf.Format("2006-01-02"),
+		"pit_eligible": pitEligible,
+		"usage":        "as_of within [history_from, today] resolves membership from month-end snapshot intervals; before history_from it is empty",
+	}
+	addConstituentCoverage(body, from, hasHistory)
+	writeJSON(w, http.StatusOK, body)
+}
+
+// addConstituentCoverage 只在确有区间数据时带 `history_from`（空态不编日期）。
+func addConstituentCoverage(body map[string]any, from time.Time, hasHistory bool) {
+	if hasHistory && !from.IsZero() {
+		body["history_from"] = from.Format("2006-01-02")
+	}
 }
 
 // handleLegacyCalendar 是 `GET /api/v1/trading/calendar?start=YYYY-MM-DD&end=YYYY-MM-DD`。

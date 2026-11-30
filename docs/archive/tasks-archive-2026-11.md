@@ -17,6 +17,7 @@
 | DATA-FACTOR-OWNER-DOC | 因子域 owner 回归 core：`db-schema` §1.3 / SPEC-R-02 与 `ARCHITECTURE` 派生行订正（DDD 审查 C2） | 2026-11-11 | `1b5d9fd` | [原文](#DATA-FACTOR-OWNER-DOC) |
 | DATA-INGEST-RAW | `ingest.raw` 归档面（证据链） | 2026-11-12 | —（原文未记） | [原文](#DATA-INGEST-RAW) |
 | DATA-INDEX-CONSTITUENTS | `index_constituents` 写者与当前快照读面 | 2026-11-12 | —（原文未记） | [原文](#DATA-INDEX-CONSTITUENTS) |
+| DATA-INDEX-CONSTITUENTS-HISTORY | 历史指数成分回填：`index_weight` 多期快照差分出 `in_date/out_date` 区间 + 时点读面 | 2026-11-30 | 本笔（`git log --grep DATA-INDEX-CONSTITUENTS-HISTORY`） | [原文](#DATA-INDEX-CONSTITUENTS-HISTORY) |
 | DATA-LISTING-WINDOWS | point-in-time 上市/退市窗口（2026-11-30 事实订正：端点与 core 消费者均已存在，原「无服务/无消费者」表述作废） | 2026-11-30（订正收口） | —（原文未记） | [原文](#DATA-LISTING-WINDOWS) |
 | DATA-FUNDAMENTALS-READ-PUBLIC | `/fundamental` 跨 schema 读面止血（作废，不计完成·前提被归属裁决取代） | 2026-11-12（作废，不计完成） | —（原文未记） | [原文](#DATA-FUNDAMENTALS-READ-PUBLIC) |
 | DATA-GRACEFUL-SHUTDOWN | 优雅停机 + 作业租约/心跳/stale 回收 | 2026-11-12 | 本笔（`git log --grep DATA-GRACEFUL-SHUTDOWN`） | [原文](#DATA-GRACEFUL-SHUTDOWN) |
@@ -1183,3 +1184,23 @@
 
 
 
+
+## 2026-11-30 收口（指数成分历史回填）
+
+<a id="DATA-INDEX-CONSTITUENTS-HISTORY"></a>
+### DATA-INDEX-CONSTITUENTS-HISTORY · 历史指数成分回填：多期快照差分出 `in_date/out_date` 区间 [P1] ✅ 2026-11-30
+
+> 来源：数据侧为 S1 出口补历史指数成分（`market.index_constituents` 原只有 2026-10-30 单日快照，`market.ohlcv_daily_qfq` 覆盖 2021-11-15..2026-11-13，交集仅 11 个交易日）。兑现 `DATA-INDEX-CONSTITUENTS` 的「重开条件（下一单）」。
+
+- **① 目标**：把 Tushare `index_weight` 的月频快照序列变成 `market.index_constituents` 的时点区间，让票池解析能按 `as_of` 还原 2021 年以来的历史成分；口径（月度快照日、进出日期推导、权重）写清楚，不可取时如实说明。
+- **② 上下文**：可行性实测（2026-11-30）——`000300.SH` / `000905.SH` / `000852.SH` 在 2021-01..2026-11 共 59 个月末快照全部可取、无空月（300/500/1000 条/月）；更早年份（2015/2018/2020）也可取。关键限制：单次请求约 7000 行上限（一次取 2021-2026 全长只回最近 24 期），必须按自然月分片。直连 `api.tushare.pro` 当天可用；旧代理 `10.255.255.2:8806` 不通但不需要。
+- **③ 要求（已落地）**：① 传输 `tushare.Client.FetchIndexWeightSnapshots` 按月分片取多期，同票去重、按期升序；完整过去月 0 行 fail-loud、当月未发布允许为空、打满 7000 行判截断；② 作业 `index_constituents_history`（`index_code` + `start_date` + `end_date` 全必填），`syncjob.DeriveIndexConstituentIntervals` 相邻快照差分（首次出现期为 `in_date`、首次观测缺席的下一期为 `out_date`、仍在池内 `NULL`、权重取区间内最后一次非空观测）；③ 写面 `ReplaceIndexConstituentHistory` 整指数整段替换（幂等、不碰其他指数）；④ 原 `index_constituents` 作业改为 `AdvanceIndexConstituents` 增量推进，禁止再整期删 open 行；⑤ 读面 `GET /index/{code}/constituents` 默认语义不变，新增 `?history=1` 全区间，`pit_eligible` 按「已有派生区间 且 `as_of ∈ [history_from, today]`」自报。
+- **④ 约束与非目标**：不做日频成分（源端只给月频）；不猜月内进出与真实生效日；不改 core 的当前成分读法；不动 tellurion-agent（该仓并行会话在改鉴权与降级语义，`?history=1` 的调用改动由主任另行安排）；不写宿主部署库 5432。
+- **⑤ 验收**：① `go build ./... && go vet ./... && go test ./... -count=1` 全绿（带隔离栈 DSN，含 PG 腿）；② 真源对拍 `TestReferenceRunner_LiveIndexConstituentHistory`：000300.SH 回填 2021-01..2021-06 得 325 条区间，`as_of=2021-06-30` 解析 300 只与 Tushare 原始快照逐条 symbol 相等、权重一致，6 月末进 25/出 25，重跑行数不变；③ 隔离栈全量回填后，`as_of` 2021-06-30 与 2026-10-30 对 3 个指数逐条对拍 diff 均为 0；④ 破坏验证（真做真还原）：删掉差分里的 `current.OutDate = day` ⇒ `TestDeriveIndexConstituentIntervals_BasicIntervals` 红（`OutDate` 全零），逐字节还原后绿。
+- **⑥ 边界**：本仓取数/差分/写面/读面与 `db-schema.md` §9.6；contracts 形状 `market.IndexConstituent`（`IndexCode` / `Symbol` / `InDate` / `OutDate` / `Weight`）。
+
+**施工记录（2026-11-30）**：
+
+- **改动**：`internal/transport/tushare/index_constituents.go`（新增 `FetchIndexWeightSnapshots` / `monthWindows` / 整表归一 `normalizeIndexWeightRows` / `keepLatestSnapshot` / `dedupeSnapshot`；`FetchIndexConstituents` 复用同一条归一）、`internal/ingest/reference.go`（`IndexWeightSnapshot` + 传输面方法）、`internal/sync/index_history.go`（新作业 + `DeriveIndexConstituentIntervals`）、`internal/sync/reference.go`（作业分派 + `Advance` 口径 + `singleSnapshotDate`）、`internal/store/reference_write.go`（`ReplaceIndexConstituentHistory` / `AdvanceIndexConstituents`）、`internal/store/reference.go`（`IndexConstituentHistory` / `IndexConstituentCoverage`）、`internal/serving/legacy.go` + `internal/httpapi/legacy_read.go`（`?history=1` 与自报 `pit_eligible`）。
+- **回填实绩（隔离栈 15432 `market.*`，宿主 5432 未触碰）**：`000300.SH` 487 行 / `000905.SH` 1057 行 / `000852.SH` 2135 行，覆盖 2021-01-29..2026-10-30 共 59 期。回填走 `ReferenceRunner` 同一代码路径的临时入口（共享队列里还有旧镜像 worker 会抢单并失败，故绕开队列；入口已删除、未入库），三个失败作业已从 `ingest.sync_jobs` 清理。
+- **未做（如实）**：`GET /datasets/resolve` 的指数/别名解析仍报 `pit_eligible: false`——它尚未按 coverage 区间判定，属已知缺口（重开条件：出现按 resolve 取历史指数票池的消费者时，补 coverage 判定并加对拍用例）；agent 侧 `FetchIndexConstituents` 尚未带 `?history=1`（并行会话占用该仓，另行安排）。

@@ -27,6 +27,9 @@ type fakeLegacy struct {
 
 	windows      []serving.ListingWindow
 	gotTradeDate time.Time
+
+	coverageFrom time.Time
+	hasHistory   bool
 }
 
 func (f *fakeLegacy) ListingWindows(_ context.Context, tradeDate time.Time) ([]serving.ListingWindow, error) {
@@ -80,6 +83,14 @@ func (f *fakeLegacy) Stock(_ context.Context, symbol string) (market.Stock, bool
 
 func (f *fakeLegacy) IndexConstituents(_ context.Context, _ string, _ time.Time) ([]market.IndexConstituent, error) {
 	return f.constituents, nil
+}
+
+func (f *fakeLegacy) IndexConstituentHistory(_ context.Context, _ string) ([]market.IndexConstituent, error) {
+	return f.constituents, nil
+}
+
+func (f *fakeLegacy) IndexConstituentCoverage(_ context.Context, _ string) (time.Time, bool, error) {
+	return f.coverageFrom, f.hasHistory, nil
 }
 
 func legacyTestServer(reader serving.LegacyReader) http.Handler {
@@ -297,6 +308,91 @@ func TestLegacyReadBadParams(t *testing.T) {
 			`{"symbols":["000001.SZ"],"start_date":"20260101","end_date":"20261231","extra":1}`)
 		if rec.Code != http.StatusBadRequest {
 			t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
+		}
+	})
+}
+
+// TestLegacyConstituentsHistoryMode 钉住成分读面的两种口径：
+// 默认按 as_of 取时点成分；`history=1` 返回全部区间行，且 `pit_eligible`
+// 按「该指数是否已有派生区间」如实返回（不再写死 false）。
+func TestLegacyConstituentsHistoryMode(t *testing.T) {
+	day := time.Date(2026, 11, 2, 0, 0, 0, 0, time.UTC)
+	fake := newFakeLegacy()
+	fake.constituents = []market.IndexConstituent{
+		{IndexCode: "000300.SH", Symbol: "000001.SZ", InDate: day, OutDate: day.AddDate(0, 3, 0)},
+		{IndexCode: "000300.SH", Symbol: "600519.SH", InDate: day.AddDate(0, 3, 0)},
+	}
+	fake.coverageFrom = day
+	fake.hasHistory = true
+	h := legacyTestServer(fake)
+
+	t.Run("history", func(t *testing.T) {
+		rec := doLegacy(t, h, http.MethodGet, "/index/000300.SH/constituents?history=1", "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
+		}
+		var got struct {
+			Constituents []market.IndexConstituent `json:"constituents"`
+			PITEligible  bool                      `json:"pit_eligible"`
+			HistoryFrom  string                    `json:"history_from"`
+			Usage        string                    `json:"usage"`
+		}
+		decodeBody(t, rec, &got)
+		if len(got.Constituents) != 2 || !got.PITEligible || got.HistoryFrom != "2026-11-02" {
+			t.Fatalf("history response = %+v", got)
+		}
+		if !strings.Contains(got.Usage, "monthly snapshots") {
+			t.Fatalf("usage must name the monthly granularity: %q", got.Usage)
+		}
+	})
+
+	t.Run("as_of", func(t *testing.T) {
+		rec := doLegacy(t, h, http.MethodGet, "/index/000300.SH/constituents?date=20261102", "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
+		}
+		var got struct {
+			AsOf        string `json:"as_of"`
+			PITEligible bool   `json:"pit_eligible"`
+			HistoryFrom string `json:"history_from"`
+		}
+		decodeBody(t, rec, &got)
+		if got.AsOf != "2026-11-02" || !got.PITEligible || got.HistoryFrom != "2026-11-02" {
+			t.Fatalf("as-of response = %+v", got)
+		}
+	})
+
+	t.Run("as_of before coverage is not pit eligible", func(t *testing.T) {
+		rec := doLegacy(t, h, http.MethodGet, "/index/000300.SH/constituents?date=20200102", "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
+		}
+		var got struct {
+			PITEligible bool `json:"pit_eligible"`
+		}
+		decodeBody(t, rec, &got)
+		if got.PITEligible {
+			t.Fatal("as_of before history_from must not claim pit_eligible")
+		}
+	})
+
+	t.Run("single snapshot is not pit eligible", func(t *testing.T) {
+		single := newFakeLegacy() // hasHistory=false, coverageFrom 零值
+		rec := doLegacy(t, legacyTestServer(single), http.MethodGet,
+			"/index/000300.SH/constituents", "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
+		}
+		var got struct {
+			PITEligible bool   `json:"pit_eligible"`
+			HistoryFrom string `json:"history_from"`
+		}
+		decodeBody(t, rec, &got)
+		if got.PITEligible {
+			t.Fatal("single snapshot must not claim pit_eligible")
+		}
+		if got.HistoryFrom != "" {
+			t.Fatalf("empty coverage must not invent history_from: %q", got.HistoryFrom)
 		}
 	})
 }

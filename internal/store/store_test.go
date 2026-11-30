@@ -232,6 +232,49 @@ func TestDataVersion_RejectsUnknownFrequency(t *testing.T) {
 	assert.ErrorIs(t, err, ErrUnsupportedFrequency)
 }
 
+// 成分区间读面：不做 as-of 过滤，按 in_date 排序（票池解析要自己筛区间）。
+func TestIndexConstituentHistoryReturnsAllIntervals(t *testing.T) {
+	in := day(2021, 1, 29)
+	out := day(2021, 6, 30)
+	db := &fakeDB{rows: [][]any{
+		{int64(1), "000300.SH", "000001.SZ", in, out, 1.0},
+		{int64(2), "000300.SH", "600519.SH", in, nil, 3.1},
+	}}
+	s := newStore(t, db)
+
+	rows, err := s.IndexConstituentHistory(context.Background(), "000300.SH")
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	assert.Equal(t, "000001.SZ", rows[0].Symbol)
+	assert.Equal(t, out, rows[0].OutDate)
+	assert.True(t, rows[1].OutDate.IsZero(), "当前成分的 out_date 必须为零值")
+	assert.Contains(t, db.lastSQL, "ORDER BY in_date")
+	assert.Contains(t, db.lastSQL, "index_code = $1")
+}
+
+// coverage：只有「存在 out_date 非空行」才允许报 PIT 可用。
+func TestIndexConstituentCoverageRequiresDerivedIntervals(t *testing.T) {
+	in := day(2021, 1, 29)
+	db := &fakeDB{rows: [][]any{{in, true}}}
+	s := newStore(t, db)
+	from, ok, err := s.IndexConstituentCoverage(context.Background(), "000300.SH")
+	require.NoError(t, err)
+	assert.True(t, ok)
+	assert.Equal(t, in, from)
+
+	db = &fakeDB{rows: [][]any{{in, false}}}
+	s = newStore(t, db)
+	_, ok, err = s.IndexConstituentCoverage(context.Background(), "000300.SH")
+	require.NoError(t, err)
+	assert.False(t, ok, "单期快照不能报 PIT 可用")
+
+	db = &fakeDB{rows: [][]any{{nil, nil}}}
+	s = newStore(t, db)
+	_, ok, err = s.IndexConstituentCoverage(context.Background(), "000300.SH")
+	require.NoError(t, err)
+	assert.False(t, ok, "空表不能报 PIT 可用")
+}
+
 // ─── UniverseResolver ────────────────────────────────────────
 
 func TestResolveUniverse_ExplicitSymbolsAreNormalised(t *testing.T) {

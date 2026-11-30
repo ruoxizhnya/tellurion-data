@@ -317,6 +317,7 @@ func TestValidateJobScope_AcceptsExplicitScope(t *testing.T) {
 		"stocks":          {JobTypeStocks, map[string]any{}},
 		"trading day":     {JobTypeTradingCalendar, nil},
 		"index component": {JobTypeIndexConstituents, map[string]any{}},
+		"index history":   {JobTypeIndexConstituentsHistory, map[string]any{}},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

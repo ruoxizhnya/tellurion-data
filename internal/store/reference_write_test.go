@@ -153,21 +153,21 @@ func TestReferenceWriter_UpsertTradingDaysNormalizesExchange(t *testing.T) {
 	}
 }
 
-// 整期快照替换：先把这些指数的「当前行」删掉，再插新快照。
-// 断言的是「删了什么、插了什么」——这两步只要有一半被删，读面就会把
-// 已调出的票算回票池。
-func TestReferenceWriter_ReplaceIndexConstituentsClearsCurrentRowsFirst(t *testing.T) {
+// 历史整段替换：先删该指数的**全部**行（不带 out_date 过滤），再整批插入区间行。
+// 断言的是「删了谁、插了什么」——只删 open 行会留下上一轮已不存在的旧区间。
+func TestReferenceWriter_ReplaceIndexConstituentHistoryClearsIndexThenInsertsIntervals(t *testing.T) {
 	w, db := newReferenceWriterForTest(t, "market")
-	snapshot := time.Date(2026, 10, 31, 0, 0, 0, 0, time.UTC)
+	start := time.Date(2021, 1, 29, 0, 0, 0, 0, time.UTC)
+	end := time.Date(2021, 7, 30, 0, 0, 0, 0, time.UTC)
 	rows := []market.IndexConstituent{
-		{IndexCode: "000300.SH", Symbol: "600519.SH", InDate: snapshot, Weight: 3.2},
-		{IndexCode: "000300.SH", Symbol: "000001.SZ", InDate: snapshot, Weight: 1.1},
-		{IndexCode: "000905.SH", Symbol: "600000.SH", InDate: snapshot, Weight: 2.0},
+		{IndexCode: "000300.SH", Symbol: "600519.SH", InDate: start, Weight: 3.1},
+		{IndexCode: "000300.SH", Symbol: "000001.SZ", InDate: start, OutDate: end, Weight: 1.0},
+		{IndexCode: "000300.SH", Symbol: "600000.SH", InDate: end, Weight: 2.0},
 	}
 
-	written, err := w.ReplaceIndexConstituents(context.Background(), rows)
+	written, err := w.ReplaceIndexConstituentHistory(context.Background(), "000300.SH", rows)
 	if err != nil {
-		t.Fatalf("ReplaceIndexConstituents: %v", err)
+		t.Fatalf("ReplaceIndexConstituentHistory: %v", err)
 	}
 	if written != 3 {
 		t.Fatalf("written = %d, want 3", written)
@@ -175,58 +175,131 @@ func TestReferenceWriter_ReplaceIndexConstituentsClearsCurrentRowsFirst(t *testi
 	if !db.tx.committed || db.tx.rolledBack {
 		t.Fatalf("tx state: committed=%t rolledBack=%t", db.tx.committed, db.tx.rolledBack)
 	}
+	if len(db.tx.execs) != 4 {
+		t.Fatalf("execs = %d, want 1 delete + 3 inserts: %v", len(db.tx.execs), db.tx.execs)
+	}
 
-	// 第一次 exec 是 DELETE（每个指数一条，按出现顺序去重），随后才是 INSERT。
-	if len(db.tx.execs) != 5 {
-		t.Fatalf("execs = %d, want 2 deletes + 3 inserts: %v", len(db.tx.execs), db.tx.execs)
+	if !strings.Contains(db.tx.execs[0], "DELETE FROM market.index_constituents") {
+		t.Fatalf("execs[0] is not the history delete: %s", db.tx.execs[0])
 	}
-	for i := 0; i < 2; i++ {
-		if !strings.Contains(db.tx.execs[i], "DELETE FROM market.index_constituents") {
-			t.Fatalf("execs[%d] is not the snapshot delete: %s", i, db.tx.execs[i])
-		}
-		if !strings.Contains(db.tx.execs[i], "out_date IS NULL") {
-			t.Fatalf("delete must only target current rows: %s", db.tx.execs[i])
-		}
+	if strings.Contains(db.tx.execs[0], "out_date IS NULL") {
+		t.Fatalf("history delete must clear the whole index, not only open rows: %s", db.tx.execs[0])
 	}
-	if db.tx.args[0][0] != "000300.SH" || db.tx.args[1][0] != "000905.SH" {
-		t.Fatalf("delete codes = %v, %v", db.tx.args[0][0], db.tx.args[1][0])
+	if db.tx.args[0][0] != "000300.SH" {
+		t.Fatalf("delete index_code = %v", db.tx.args[0][0])
 	}
-	for i := 2; i < 5; i++ {
+
+	for i := 1; i < 4; i++ {
 		if !strings.Contains(db.tx.execs[i], "INSERT INTO market.index_constituents") {
-			t.Fatalf("execs[%d] is not the snapshot insert: %s", i, db.tx.execs[i])
+			t.Fatalf("execs[%d] is not the interval insert: %s", i, db.tx.execs[i])
 		}
 	}
-	// in_date 必须是快照日、out_date 在 SQL 里恒 NULL（当前成分）。
-	if got := db.tx.args[2][2]; got.(time.Time).Format("2006-01-02") != "2026-10-31" {
-		t.Fatalf("in_date arg = %v, want snapshot date", got)
+	// 闭区间行必须带 out_date；开放行 out_date 为 NULL。
+	if got := db.tx.args[2][3]; got == nil {
+		t.Fatalf("closed interval out_date = nil, want %s", end.Format("2006-01-02"))
+	} else if formatted := got.(time.Time).Format("2006-01-02"); formatted != "2021-07-30" {
+		t.Fatalf("closed interval out_date = %s, want 2021-07-30", formatted)
 	}
-	if got := db.tx.args[2][3]; got != 3.2 {
-		t.Fatalf("weight arg = %v, want 3.2", got)
+	if got := db.tx.args[3][3]; got != nil {
+		t.Fatalf("open interval out_date = %v, want NULL", got)
 	}
 }
 
-// 空行不写、不开事务；缺 index_code/symbol/in_date 的行拒写，且整批不落库。
-func TestReferenceWriter_ReplaceIndexConstituentsValidatesRows(t *testing.T) {
+// 历史替换的入参校验：整批拒写、且不开事务（半批落库会让区间集不完整）。
+func TestReferenceWriter_ReplaceIndexConstituentHistoryValidatesRows(t *testing.T) {
 	w, db := newReferenceWriterForTest(t, "market")
-	if written, err := w.ReplaceIndexConstituents(context.Background(), nil); err != nil || written != 0 {
-		t.Fatalf("empty input = (%d, %v), want (0, nil)", written, err)
+	snapshot := time.Date(2026, 10, 31, 0, 0, 0, 0, time.UTC)
+
+	if _, err := w.ReplaceIndexConstituentHistory(context.Background(), "000300.SH", nil); err == nil {
+		t.Fatal("empty rows must fail: 整段替换不能把该指数清空")
 	}
-	if db.beginCalls != 0 {
-		t.Fatalf("empty input must not open a transaction (begin=%d)", db.beginCalls)
+	if _, err := w.ReplaceIndexConstituentHistory(context.Background(), "", []market.IndexConstituent{
+		{IndexCode: "000300.SH", Symbol: "600519.SH", InDate: snapshot},
+	}); err == nil {
+		t.Fatal("empty index_code must fail")
 	}
 
-	snapshot := time.Date(2026, 10, 31, 0, 0, 0, 0, time.UTC)
-	for name, row := range map[string]market.IndexConstituent{
-		"empty index_code": {Symbol: "600519.SH", InDate: snapshot},
-		"empty symbol":     {IndexCode: "000300.SH", InDate: snapshot},
-		"zero in_date":     {IndexCode: "000300.SH", Symbol: "600519.SH"},
+	for name, tc := range map[string]struct {
+		code string
+		row  market.IndexConstituent
+	}{
+		"index mismatch": {"000300.SH", market.IndexConstituent{IndexCode: "000905.SH", Symbol: "600519.SH", InDate: snapshot}},
+		"empty symbol":   {"000300.SH", market.IndexConstituent{IndexCode: "000300.SH", InDate: snapshot}},
+		"zero in_date":   {"000300.SH", market.IndexConstituent{IndexCode: "000300.SH", Symbol: "600519.SH"}},
+		"out before in": {"000300.SH", market.IndexConstituent{IndexCode: "000300.SH", Symbol: "600519.SH",
+			InDate: snapshot, OutDate: snapshot}},
 	} {
-		_, err := w.ReplaceIndexConstituents(context.Background(), []market.IndexConstituent{row})
-		if err == nil {
+		if _, err := w.ReplaceIndexConstituentHistory(context.Background(), tc.code, []market.IndexConstituent{tc.row}); err == nil {
 			t.Fatalf("%s: want error, got nil", name)
 		}
 	}
 	if db.beginCalls != 0 {
 		t.Fatalf("invalid rows must fail before opening a transaction (begin=%d)", db.beginCalls)
+	}
+}
+
+// 增量推进：一条 UPDATE 关闭缺席票、逐票 INSERT 新进票、存量走权重 UPDATE。
+func TestReferenceWriter_AdvanceIndexConstituentsClosesInsertsAndUpdatesWeights(t *testing.T) {
+	w, db := newReferenceWriterForTest(t, "market")
+	snapshot := time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)
+	// exec0=关闭 2 行；exec1=插入 1；exec2=插入 0 ⇒ 退化为权重更新 1；exec4=插入 1。
+	db.tx.affected = []int64{2, 1, 0, 1, 1}
+
+	rows := []market.IndexConstituent{
+		{IndexCode: "000300.SH", Symbol: "600519.SH", InDate: snapshot, Weight: 3.2},
+		{IndexCode: "000300.SH", Symbol: "000001.SZ", InDate: snapshot, Weight: 1.1},
+		{IndexCode: "000300.SH", Symbol: "600000.SH", InDate: snapshot, Weight: 2.0},
+	}
+	written, err := w.AdvanceIndexConstituents(context.Background(), "000300.SH", snapshot, rows)
+	if err != nil {
+		t.Fatalf("AdvanceIndexConstituents: %v", err)
+	}
+	if written != 5 {
+		t.Fatalf("written = %d, want 2 closed + 2 inserted + 1 updated = 5", written)
+	}
+	if len(db.tx.execs) != 5 {
+		t.Fatalf("execs = %d, want 1 close + 3 inserts + 1 weight update: %v", len(db.tx.execs), db.tx.execs)
+	}
+
+	closeSQL := db.tx.execs[0]
+	if !strings.Contains(closeSQL, "UPDATE market.index_constituents SET out_date") {
+		t.Fatalf("execs[0] is not the close update: %s", closeSQL)
+	}
+	if !strings.Contains(closeSQL, "out_date IS NULL") || !strings.Contains(closeSQL, "symbol <> ALL($3::text[])") {
+		t.Fatalf("close must only touch open rows and only removed symbols: %s", closeSQL)
+	}
+	if got := db.tx.args[0][1].(time.Time).Format("2006-01-02"); got != "2026-11-30" {
+		t.Fatalf("close out_date = %s, want snapshot date", got)
+	}
+	if got := db.tx.args[0][2].([]string); len(got) != 3 || got[0] != "600519.SH" {
+		t.Fatalf("close symbols = %v", got)
+	}
+
+	if !strings.Contains(db.tx.execs[3], "UPDATE market.index_constituents SET weight") {
+		t.Fatalf("execs[3] is not the weight update (insert affected 0): %s", db.tx.execs[3])
+	}
+}
+
+// 增量推进的入参校验：空指数、零快照日、空 symbol 全部拒写且不开事务。
+func TestReferenceWriter_AdvanceIndexConstituentsValidatesInput(t *testing.T) {
+	w, db := newReferenceWriterForTest(t, "market")
+	snapshot := time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)
+	row := market.IndexConstituent{IndexCode: "000300.SH", Symbol: "600519.SH", InDate: snapshot}
+
+	if _, err := w.AdvanceIndexConstituents(context.Background(), "", snapshot, []market.IndexConstituent{row}); err == nil {
+		t.Fatal("empty index_code must fail")
+	}
+	if _, err := w.AdvanceIndexConstituents(context.Background(), "000300.SH", time.Time{}, []market.IndexConstituent{row}); err == nil {
+		t.Fatal("zero snapshot must fail")
+	}
+	if _, err := w.AdvanceIndexConstituents(context.Background(), "000300.SH", snapshot, nil); err == nil {
+		t.Fatal("empty rows must fail")
+	}
+	if _, err := w.AdvanceIndexConstituents(context.Background(), "000300.SH", snapshot,
+		[]market.IndexConstituent{{IndexCode: "000300.SH", InDate: snapshot}}); err == nil {
+		t.Fatal("empty symbol must fail")
+	}
+	if db.beginCalls != 0 {
+		t.Fatalf("invalid input must fail before opening a transaction (begin=%d)", db.beginCalls)
 	}
 }

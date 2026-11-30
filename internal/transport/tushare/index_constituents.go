@@ -3,20 +3,31 @@ package tushare
 // 指数成分/权重腿（`index_weight`）。参考数据同步的第三条腿（DATA-INDEX-CONSTITUENTS）。
 //
 // 口径：`index_weight` 是**月频快照**——每期在月末交易日发布一整张「指数 →
-// 成分 + 权重」表，不给成分的进出日期。本仓因此只承接「当前快照」一个口径：
-//   - 窗口内返回多期时，只保留 `trade_date` 最大的一期，不把多期拼成区间
-//     （`in_date/out_date` 的推导需要多期差分，不在本单）；
-//   - `in_date` = 该期快照日（「我们能在这一天确认它在成分内」），
-//     `out_date` 恒 NULL（当前成分）；
-//   - 读面按 as_of 做半开区间过滤，早于快照日的 as_of 解析为空——
-//     不知为不知，不拿今天的快照冒充历史（`pit_eligible=false`）。
+// 成分 + 权重」表，不给成分的进出日期。本文件提供两种取法：
+//   - `FetchIndexConstituents`：只要窗口内**最新一期**（常规同步用）；
+//   - `FetchIndexWeightSnapshots`：要窗口内**全部期**（历史回填用，靠相邻两期
+//     差分推导 `in_date/out_date`）。
+//
+// 两种取法的 `in_date` 都 = 该期快照日（「我们能在这一天确认它在成分内」），
+// `out_date` 由写面按差分结果补，传输层不猜。
 
 import (
 	"context"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/ruoxizhnya/tellurion-contracts/domain/market"
+
+	"tellurion-data/internal/ingest"
 )
+
+// indexWeightRowCap 是单次 `index_weight` 请求的实测行数上限。
+//
+// 2026-11-30 实测：一次请求 `000300.SH` 的 2021-01-01..2026-11-30 只回最近
+// 24 期共 7000 行（其余被截断）。因此历史取数必须按自然月分片；本常量只用于
+// 「意外打满上限」的 fail-loud，不参与分片。
+const indexWeightRowCap = 7000
 
 // FetchIndexConstituents 取指数在 [start, end] 内**最新一期**的成分与权重。
 //
@@ -24,6 +35,93 @@ import (
 // 空响应是**数据质量失败**而不是合法的 0 行：指数代码写错、无该接口权限时
 // Tushare 都返回空集，静默写 0 行会让作业显示成功而票池永远为空。
 func (c *Client) FetchIndexConstituents(ctx context.Context, indexCode string, start, end time.Time) ([]market.IndexConstituent, error) {
+	resp, err := c.fetchIndexWeightWindow(ctx, indexCode, start, end)
+	if err != nil {
+		return nil, err
+	}
+	if len(resp.Data.Items) == 0 {
+		return nil, dataQuality("index_weight 对 %q 在 %s..%s 返回 0 行（代码错误或无该接口权限）",
+			indexCode, formatDay(start), formatDay(end))
+	}
+
+	out, skipped := normalizeIndexWeightRows(resp, indexCode)
+	if len(out) == 0 {
+		return nil, dataQuality("index_weight 返回 %d 行但一行都没能归一（跳过 %d 行）",
+			len(resp.Data.Items), skipped)
+	}
+	return keepLatestSnapshot(out), nil
+}
+
+// FetchIndexWeightSnapshots 取指数在 [start, end] 内**全部**月末快照，按快照日升序。
+//
+// 按月分片请求：单次上限约 7000 行，`000852.SH` 单期就是 1000 行，按年一次
+// 会被静默截断（截断后只剩最近 24 期，回填会凭空少几年数据）。
+//
+// 空月规则：**已结束且被完整覆盖**的自然月返回 0 行 = 数据质量失败（源端应
+// 每月发布一期）；首尾被窗口裁掉的半月、以及尚未结束的当月允许为空——前者
+// 是调用方给的区间不含该期快照日，后者是月末快照还没发布。
+func (c *Client) FetchIndexWeightSnapshots(ctx context.Context, indexCode string, start, end time.Time) ([]ingest.IndexWeightSnapshot, error) {
+	if strings.TrimSpace(indexCode) == "" {
+		return nil, invalidInput("index_weight: index_code is required")
+	}
+	if start.IsZero() || end.IsZero() {
+		return nil, invalidInput("index_weight 历史回填需要显式 start/end（不替调用方编窗口）")
+	}
+	if end.Before(start) {
+		return nil, invalidInput("index_weight: end %s is before start %s", formatDay(end), formatDay(start))
+	}
+
+	windows := monthWindows(start, end)
+	byDate := make(map[string]*ingest.IndexWeightSnapshot, len(windows))
+	order := make([]string, 0, len(windows))
+	today := c.today()
+
+	for _, w := range windows {
+		resp, err := c.fetchIndexWeightWindow(ctx, indexCode, w.start, w.end)
+		if err != nil {
+			return nil, err
+		}
+		if len(resp.Data.Items) >= indexWeightRowCap {
+			return nil, dataQuality("index_weight 对 %q 在 %s..%s 返回 %d 行，打满单次上限（疑似截断）",
+				indexCode, formatDay(w.start), formatDay(w.end), len(resp.Data.Items))
+		}
+
+		rows, _ := normalizeIndexWeightRows(resp, indexCode)
+		if len(rows) == 0 {
+			if w.fullMonth() && w.end.Before(today) {
+				return nil, dataQuality("index_weight 对 %q 在 %s..%s 返回 0 行（该自然月应有月末快照）",
+					indexCode, formatDay(w.start), formatDay(w.end))
+			}
+			continue
+		}
+
+		for _, row := range rows {
+			key := row.InDate.Format("20060102")
+			snap, ok := byDate[key]
+			if !ok {
+				snap = &ingest.IndexWeightSnapshot{TradeDate: row.InDate}
+				byDate[key] = snap
+				order = append(order, key)
+			}
+			snap.Rows = append(snap.Rows, row)
+		}
+	}
+
+	if len(order) == 0 {
+		return nil, dataQuality("index_weight 对 %q 在 %s..%s 没有任何快照",
+			indexCode, formatDay(start), formatDay(end))
+	}
+	sort.Strings(order)
+
+	out := make([]ingest.IndexWeightSnapshot, 0, len(order))
+	for _, key := range order {
+		out = append(out, *dedupeSnapshot(byDate[key]))
+	}
+	return out, nil
+}
+
+// fetchIndexWeightWindow 发一次 `index_weight` 请求（不分片，窗口由调用方保证）。
+func (c *Client) fetchIndexWeightWindow(ctx context.Context, indexCode string, start, end time.Time) (*response, error) {
 	params := map[string]interface{}{"index_code": indexCode}
 	if !start.IsZero() {
 		params["start_date"] = start.Format("20060102")
@@ -31,7 +129,6 @@ func (c *Client) FetchIndexConstituents(ctx context.Context, indexCode string, s
 	if !end.IsZero() {
 		params["end_date"] = end.Format("20060102")
 	}
-
 	resp, err := c.call(ctx, "index_weight", params, "index_code,con_code,trade_date,weight")
 	if err != nil {
 		return nil, err
@@ -41,24 +138,13 @@ func (c *Client) FetchIndexConstituents(ctx context.Context, indexCode string, s
 	if err := requireFields(resp, "con_code", "trade_date"); err != nil {
 		return nil, err
 	}
-	if len(resp.Data.Items) == 0 {
-		return nil, dataQuality("index_weight 对 %q 在 %s..%s 返回 0 行（代码错误或无该接口权限）",
-			indexCode, formatDay(start), formatDay(end))
-	}
-
-	out, skipped := normalizeIndexConstituents(resp, indexCode)
-	if len(out) == 0 {
-		return nil, dataQuality("index_weight 返回 %d 行但一行都没能归一（跳过 %d 行）",
-			len(resp.Data.Items), skipped)
-	}
-	return out, nil
+	return resp, nil
 }
 
-// normalizeIndexConstituents 只保留最新一期快照；返回 (行, 跳过行数)。
+// normalizeIndexWeightRows 把整张响应归一成行（不做「只留最新一期」的截取）。
 //
-// 两遍扫描：第一遍找窗口内最大的 `trade_date`，第二遍只收该期的行。列为空/
-// 日期不可解析的行计入 skipped（不静默当成「该期没有这只票」）。
-func normalizeIndexConstituents(resp *response, fallbackIndex string) ([]market.IndexConstituent, int) {
+// 列为空/日期不可解析的行计入 skipped（不静默当成「该期没有这只票」）。
+func normalizeIndexWeightRows(resp *response, fallbackIndex string) ([]market.IndexConstituent, int) {
 	codeIdx := columnIndex(resp, "index_code")
 	conIdx := columnIndex(resp, "con_code")
 	dateIdx := columnIndex(resp, "trade_date")
@@ -67,26 +153,12 @@ func normalizeIndexConstituents(resp *response, fallbackIndex string) ([]market.
 		return nil, len(resp.Data.Items)
 	}
 
-	var latest time.Time
+	out := make([]market.IndexConstituent, 0, len(resp.Data.Items))
 	skipped := 0
 	for _, item := range resp.Data.Items {
 		d, err := time.Parse("20060102", tushareCell(item, dateIdx))
 		if err != nil {
 			skipped++
-			continue
-		}
-		if d.After(latest) {
-			latest = d
-		}
-	}
-	if latest.IsZero() {
-		return nil, skipped
-	}
-
-	out := make([]market.IndexConstituent, 0, len(resp.Data.Items))
-	for _, item := range resp.Data.Items {
-		d, err := time.Parse("20060102", tushareCell(item, dateIdx))
-		if err != nil || !d.Equal(latest) {
 			continue
 		}
 		symbol := tushareCell(item, conIdx)
@@ -101,11 +173,88 @@ func normalizeIndexConstituents(resp *response, fallbackIndex string) ([]market.
 		out = append(out, market.IndexConstituent{
 			IndexCode: code,
 			Symbol:    symbol,
-			InDate:    latest,
+			InDate:    d,
 			Weight:    fieldFloat(item, weightIdx),
 		})
 	}
 	return out, skipped
+}
+
+// keepLatestSnapshot 只留 `in_date` 最大的一期。
+func keepLatestSnapshot(rows []market.IndexConstituent) []market.IndexConstituent {
+	var latest time.Time
+	for _, row := range rows {
+		if row.InDate.After(latest) {
+			latest = row.InDate
+		}
+	}
+	out := make([]market.IndexConstituent, 0, len(rows))
+	for _, row := range rows {
+		if row.InDate.Equal(latest) {
+			out = append(out, row)
+		}
+	}
+	return out
+}
+
+// dedupeSnapshot 按 symbol 去重（同一期重复出现时后到者覆盖权重）。
+//
+// 表上没有唯一键，重复行落库会让读面把同一只票算两次；源端目前不重复，
+// 这里只是防线。
+func dedupeSnapshot(snap *ingest.IndexWeightSnapshot) *ingest.IndexWeightSnapshot {
+	seen := make(map[string]int, len(snap.Rows))
+	rows := make([]market.IndexConstituent, 0, len(snap.Rows))
+	for _, row := range snap.Rows {
+		if at, ok := seen[row.Symbol]; ok {
+			rows[at] = row
+			continue
+		}
+		seen[row.Symbol] = len(rows)
+		rows = append(rows, row)
+	}
+	return &ingest.IndexWeightSnapshot{TradeDate: snap.TradeDate, Rows: rows}
+}
+
+// monthWindow 是一个自然月窗口（首尾月按调用方区间裁剪）。
+type monthWindow struct {
+	start time.Time
+	end   time.Time
+}
+
+// monthWindows 把 [start, end] 切成自然月窗口，升序。
+func monthWindows(start, end time.Time) []monthWindow {
+	start = utcDay(start)
+	end = utcDay(end)
+	out := make([]monthWindow, 0, 12)
+	for cursor := time.Date(start.Year(), start.Month(), 1, 0, 0, 0, 0, time.UTC); !cursor.After(end); cursor = cursor.AddDate(0, 1, 0) {
+		w := monthWindow{
+			start: cursor,
+			end:   time.Date(cursor.Year(), cursor.Month()+1, 0, 0, 0, 0, 0, time.UTC),
+		}
+		if w.start.Before(start) {
+			w.start = start
+		}
+		if w.end.After(end) {
+			w.end = end
+		}
+		out = append(out, w)
+	}
+	return out
+}
+
+// fullMonth 判断窗口是否覆盖整个自然月（首尾被裁剪的月返回 false）。
+func (w monthWindow) fullMonth() bool {
+	return w.start.Day() == 1 &&
+		w.end.Equal(time.Date(w.end.Year(), w.end.Month()+1, 0, 0, 0, 0, 0, time.UTC))
+}
+
+// today 返回客户端时钟的 UTC 自然日。
+func (c *Client) today() time.Time { return utcDay(c.now()) }
+
+// utcDay 把时刻截到 UTC 零点（与库里 DATE 列口径一致）。
+func utcDay(t time.Time) time.Time {
+	t = t.UTC()
+	return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
 }
 
 // formatDay 只服务于错误文案：零值日期写「不限」而不是 0001-01-01。
