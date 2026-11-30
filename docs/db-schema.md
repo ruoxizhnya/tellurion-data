@@ -338,7 +338,7 @@ verified-by: 2026-12-01 D-20（隔夜指标源）落地：新增 `market.overnig
 | `market.dividends` | 无 | 无 | ⏸ 挂起：无消费者、无 connector。重开 = 公司行为/复权消费方出现 |
 | `market.splits` | 无 | 无 | ⏸ 挂起：同上 |
 | `market.market_activity` | 无 | 无 | ⏸ 挂起：B 集（`as_of` 语义）；`daily_basic` 传输可取数但写面被 `writeExcludedTypes` 排除，补 B 集写者属另一设计。重开 = B 集读消费者出现 |
-| `market.contracts` | 无 | 无 | ⏸ 挂起（2026-12-01，ADR-050 / D-14 只落模型与 DDL）。重开 = D-16 新资产声明开工 |
+| `market.contracts` | 无 | 无 | ⏸ 挂起（2026-12-01，ADR-050 / D-14 只落模型与 DDL；D-16 只落四类新资产声明与缺主数据拒收）。重开 = 合约主数据写面开工 |
 | `market.term_structure_points` | 无 | 无 | ⏸ 挂起：同上。重开 = 期限结构取数腿开工 |
 | `market.clause_states` | 无 | 无 | ⏸ 挂起：同上。重开 = D-19 治理事件源开工（条款证据链） |
 | `market.margin_trading` | 无 | 无 | ⏸ 挂起（2026-12-01，D-15 只落表列与声明字段，见 §1.7）。重开 = 两融取数与写面开工 |

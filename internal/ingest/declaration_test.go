@@ -159,7 +159,7 @@ func TestRegistry_GetUnknown(t *testing.T) {
 	require.ErrorIs(t, err, ErrNotRegistered)
 }
 
-// ─── 12 个 connector 的声明（真源 = 各自的 Declarations()） ──────────
+// ─── 17 个 connector 的声明（真源 = 各自的 Declarations()） ──────────
 //
 // 过渡期的 `Catalog()` 清单已删除：它手抄一份声明，而实现自己也有一份，
 // 两份迟早漂移，且漂移方向恰好是「注册门放行了一个实际没声明的源」。
@@ -177,23 +177,30 @@ func TestConnectors_AllPassTheRegistrationGate(t *testing.T) {
 
 	require.Equal(t, []string{
 		"alpha_vantage",
+		"convertible",
 		"eastmoney",
 		"eastmoney_sectors",
 		"eastmoney_toplist",
+		"futures",
 		"governance",
 		"juchao",
 		"mootdx",
+		"options",
+		"overseas",
 		"tushare",
 		"tushare_daily_basic",
 		"tushare_macro",
 		"tushare_moneyflow",
 		"xueqiu",
 		"yahoo_finance",
-	}, reg.Names(), "12 个 connector 的名字是跨仓契约，改名会静默改变注册面")
+	}, reg.Names(), "17 个 connector 的名字是跨仓契约，改名会静默改变注册面")
 }
 
-// 18 条声明 / 15 个 wire data_type：与 core `pkg/data/source/declarations.go`
-// 逐条对齐。数字变了就是声明面变了，必须同步文档与 core。
+// 23 条声明 / 19 个 data_type（15 个契约 wire 类型 + 4 个 D-16 前向类型）：
+// 15 个契约类型与 core `pkg/data/source/declarations.go` 逐条对齐；四个前向
+// 类型（options/convertible/futures/overseas）在契约里还没有常量，取值定义在
+// `declarations_options.go` 并带注释「待升契」。数字变了就是声明面变了，必须
+// 同步文档与 core。
 func TestConnectors_CoverAllWireDataTypes(t *testing.T) {
 	covered := map[string]bool{}
 	total := 0
@@ -204,14 +211,16 @@ func TestConnectors_CoverAllWireDataTypes(t *testing.T) {
 		}
 	}
 
-	require.Equal(t, 19, total, "19 条声明（12 个既有 connector + governance；与 core declarations.go 对齐）")
+	require.Equal(t, 23, total, "23 条声明（17 个内置 connector；15 个契约类型 + D-16 四个前向类型）")
 	expected := []string{
 		DataTypeOHLCDaily, DataTypeOHLCMinute, DataTypeRealtime, DataTypeCapitalFlow,
 		DataTypeFundamental, DataTypeSectors, DataTypeStockSector, DataTypeTopList,
 		DataTypeLimitUpPool, DataTypeAnnounce, DataTypeNews, DataTypeHotSearch,
 		DataTypeGlobalOHLCV, DataTypeMacro, DataTypeDailyBasic,
+		// D-16 四类新资产：契约尚无常量，本地前向取值（见 declarations_options.go）。
+		DataTypeOptions, DataTypeConvertible, DataTypeFutures, DataTypeOverseas,
 	}
-	require.Len(t, covered, len(expected), "15 个 wire data_type 全部有声明，且不引入仓外新类型")
+	require.Len(t, covered, len(expected), "19 个 data_type 全部有声明（15 契约 + 4 前向），且不引入仓外新类型")
 	for _, dt := range expected {
 		require.True(t, covered[dt], "data type %q must be declared by some connector", dt)
 	}

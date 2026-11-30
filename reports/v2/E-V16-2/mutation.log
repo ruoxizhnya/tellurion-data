@@ -86,3 +86,49 @@ ok  	tellurion-data/internal/schema	0.060s
 exit code : 0
 ```
 
+---
+
+# 附：D-16 四类新资产声明的破坏验证（2026-12-01，声明面腿）
+
+- 判据命令：`go test ./internal/ingest -run TestOptionsDeclaration -count=1`
+- 目标文件：`internal/ingest/declarations_options.go`（四类声明共享的主数据校验）
+
+## 改坏前 SHA256
+
+```
+34f5916d4b4148740e0a1e6de539c22a500a54d2d2b4229305f7497f73c4fbfd  internal/ingest/declarations_options.go
+```
+
+## 注入的改动
+
+把期权 `Ingest` 的主数据要求从 `requireContractMaster("options", rows, "contract_id")`
+改成 `requireContractMaster("options", rows)`——即**放行缺合约主数据的行**。
+
+## 改坏后：失败证据
+
+```
+--- FAIL: TestOptionsDeclaration (0.00s)
+    --- FAIL: TestOptionsDeclaration/missing_contract_master_is_rejected_with_the_field_name (0.00s)
+        new_asset_declaration_test.go:62: Expected error with "ingest: contract master data missing" in chain but got nil.
+        Messages: options 缺 contract_id 必须拒绝入库
+FAIL
+FAIL	tellurion-data/internal/ingest	0.057s
+exit code : 1
+```
+
+## 还原后 SHA256（与改坏前逐字节一致）
+
+```
+34f5916d4b4148740e0a1e6de539c22a500a54d2d2b4229305f7497f73c4fbfd  internal/ingest/declarations_options.go
+```
+
+两处 SHA256 完全相同 ⇒ 还原后与改坏前**逐字节一致**（byte-identical）。
+
+## 还原后复跑（复绿）
+
+```
+ok  	tellurion-data/internal/ingest	0.056s
+exit code : 0
+```
+
+

@@ -58,8 +58,12 @@ func TestDeclarationFields(t *testing.T) {
 	t.Run("all builtin connectors still pass the registration gate", func(t *testing.T) {
 		// 扩字段不得让任何既有 connector 的声明与 schema 矛盾（注册门逐条校验
 		// SupportedTypes / 枚举 / 可见锚点）。
+		//
+		// 17 是**实际登记面**：12 个既有源 + governance（D-19）+ 4 个新资产声明面
+		// （D-16 的 options/convertible/futures/overseas）。这里按真实登记面断言，
+		// 不为了让数字变小去压登记面。
 		reg := NewRegistry()
 		require.NoError(t, RegisterConnectors(reg, Transports{}))
-		require.Len(t, reg.Names(), 13)
+		require.Len(t, reg.Names(), 17)
 	})
 }
