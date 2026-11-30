@@ -150,3 +150,25 @@ sha256 (before)   : C10325A793F8590BD1B4D2D082C254D3A57B6C43D2BEF249300027704760
   sha256 (restore): C10325A793F8590BD1B4D2D082C254D3A57B6C43D2BEF249300027704760600F
   byte-identical  : True
   exit code       : 0   (expected 0)
+
+=== D-12 · DATA-V2-W1-DUAL-SOURCE-RECONCILE / mutation #7（双源裁决规则与冲突留痕） ===
+time (local)      : 2026-12-01
+command           : go test ./internal/normalize -run TestDualSource -count=1
+asset             : internal/normalize/reconcile.go
+sha256 (before)   : 8B1BFF9AEE043E4E46041DA214333B7ABF07AB3B066F2D07C1592E1494B5D61E  reconcile.go
+
+--- 破坏 ① 优先级比较反向（pri < bestPri -> pri > bestPri：低优先级来源反而胜出） ---
+  exit code       : 1   (expected non-zero)
+  failure         : FAIL —— TestDualSource: 源优先级裁决并留痕 / 字段级规则覆盖点级胜者
+  restore         : 从备份整文件覆盖回原路径
+  sha256 (restore): 8B1BFF9AEE043E4E46041DA214333B7ABF07AB3B066F2D07C1592E1494B5D61E
+  byte-identical  : True
+  exit code       : 0   (expected 0)
+
+--- 破坏 ② 只登记一半的优先级也当裁决依据（未登记分支 return false -> continue） ---
+  exit code       : 1   (expected non-zero)
+  failure         : FAIL —— TestDualSource: 只登记一半优先级不算依据
+  restore         : 从备份整文件覆盖回原路径
+  sha256 (restore): 8B1BFF9AEE043E4E46041DA214333B7ABF07AB3B066F2D07C1592E1494B5D61E
+  byte-identical  : True
+  exit code       : 0   (expected 0)
