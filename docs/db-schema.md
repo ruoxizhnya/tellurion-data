@@ -186,22 +186,22 @@ verified-by: 2026-12-01 D-20（隔夜指标源）落地：新增 `market.overnig
 
 ### 6.2 范围：三个集合，别一句"所有表都要加"糊过去
 
-判据取**在册声明**（`tellurion:pkg/data/source/declarations.go`：18 条声明、去重 **15 个 `data_type`**——下面一律用 wire 上的**字面值**，不用 Go 标识符：`DataTypeAnnounce` 的字面值是 `announcements`、`DataTypeFundamental` 是 `fundamentals`、`DataTypeRealtime` 是 `realtime_quote`、`DataTypeMacro` 是 `macro_series`），不取 `NewTableMapper()` 的 `tables` 映射（13 张）——两者**不相等**（差 `macro_series` 与 `daily_basic`），这正是门覆盖面最容易漏的地方：
+判据取**在册声明**（本仓 `tellurion-data:internal/ingest/declarations_*.go`，由 17 个内置 connector 的 `Declarations()` 提供：实测 **23 条声明、去重 19 个 `data_type`** = 15 个契约 wire 类型 + D-16 的 4 个前向类型（`options` / `convertible` / `futures` / `overseas`）；计数由 `internal/ingest/declaration_test.go` 的 `TestConnectors_CoverAllWireDataTypes` 钉住，声明面一变必须同批改文档——下面一律用 wire 上的**字面值**，不用 Go 标识符：`DataTypeAnnounce` 的字面值是 `announcements`、`DataTypeFundamental` 是 `fundamentals`、`DataTypeRealtime` 是 `realtime_quote`、`DataTypeMacro` 是 `macro_series`），不取 `NewTableMapper()` 的 `tables` 映射（13 张）——两者**不相等**（差 `macro_series` 与 `daily_basic`），这正是门覆盖面最容易漏的地方：
 
 | 集 | 成员 | 处理 | 为什么 |
 |---|---|---|---|
 | **A · 加列**（12 张） | `ohlcv_daily_qfq`、`ohlcv_minute`、`realtime_quote`、`capital_flow`、`sectors`、`stock_sector_map`、`top_list`、`limit_up_pool`、`announcements`、`news`、`hot_search`、`global_ohlcv` | `ADD COLUMN IF NOT EXISTS visible_at TIMESTAMPTZ`（可空，先不 NOT NULL） | 经 connector→`Normalizer`→`BulkInsert` 落库，且表里**没有**语义等价的现成列 |
-| **B · 不加列，承认现成列**（2 张） | `market_activity`（`daily_basic`）、`quant.macro_series`（`macro_series`） | 两表都已有 `as_of` 列，而 `as_of` **就是这两条声明给的可见锚点**（`declarations.go:83` 的 `VisibleField: "as_of"`，2026-10-16 用户裁决 A 的保守代理）⇒ 目标契约里它们的 `visible_at` **等于 `as_of`**，再建一列 = 同表两个锚点，读方各挑一个 | ⚠️ 但这两张表**不走 `BulkInsert`**（写者各是 `tellurion:pkg/data/tushare_daily_basic.go`（Migration 056）与 `pkg/data/macro.go`（Migration 050），两条都不在 `NewTableMapper()` 的 13 个映射值里）⇒ 挂在 `ValidatePoints` 上的门**拦不到它们**。要么把它们纳入 mapper 面，要么给这两条路径各写一次执法点——**不许默认"门已覆盖全部声明源"**，这是本节最大的覆盖面限制 |
+| **B · 不加列，承认现成列**（2 张） | `market_activity`（`daily_basic`）、`quant.macro_series`（`macro_series`） | 两表都已有 `as_of` 列，而 `as_of` **就是这两条声明给的可见锚点**（立节时 core 的 `declarations.go:83` 写的是 `VisibleField: "as_of"`，2026-10-16 用户裁决 A 的保守代理）⇒ 目标契约里它们的 `visible_at` **等于 `as_of`**，再建一列 = 同表两个锚点，读方各挑一个 | ⚠️ 但这两张表**不走 `BulkInsert`**（写者各是 `tellurion:pkg/data/tushare_daily_basic.go`（Migration 056）与 `pkg/data/macro.go`（Migration 050），两条都不在 `NewTableMapper()` 的 13 个映射值里）⇒ 挂在 `ValidatePoints` 上的门**拦不到它们**。要么把它们纳入 mapper 面，要么给这两条路径各写一次执法点——**不许默认"门已覆盖全部声明源"**，这是本节最大的覆盖面限制 |
 | **C · 明确在门外** | `stock_fundamentals`（见 6.3 单列）、`trading_calendar`、`stocks`、`index_constituents`、`dividends`、`splits`、因子族全部、`ingest.raw`、`sync_jobs`/`sync_schedules`/`data_migrations`、其余 `quant.*` / `research.*` | 本次不加列 | 逐个理由不同：`trading_calendar` 是 `calendar_hash` 的输入不是观测数据流；`index_constituents` 的前视风险在**成分变更时点**，归 resolve 的 `as_of` 语义（对表 D 组）；因子族的值来自计算而非 connector 声明，可见性由 `dataset_snapshot_hash` 承担。**`market.index_daily` 已不在本集合（2026-11-10）**：裁决 ⑰ 把 owner 判给 core，本仓连 DDL 与写权都不认领，登记「在门外」等于仍宣称对它有一份可见性口径 ⇒ C 集条目、DDL、`TableNames()` 条目三处同批删除 |
 
-### 6.3 重算规则（输入 = 15 个在册 `data_type` 的 `TimeSemantics` + `VisibleField`）
+### 6.3 重算规则（输入 = 15 个契约 wire `data_type` 的 `TimeSemantics` + `VisibleField`；D-16 的 4 个前向类型只有声明、不落库，不参与本节回填）
 
 | 语义 | 在册 data_type | 重算式 | 今天能不能算 |
 |---|---|---|---|
 | `after_close` | `ohlcv_daily`、`capital_flow`、`top_list`、`limit_up_pool`、`daily_basic`、`global_ohlcv` | `visible_at = trade_date 的 15:00 北京时间` = 该日 **UTC 07:00**（若图省事按"该日 UTC 零点"落，等于北京 08:00，比收盘**早 7 小时** = 前视方向） | 能算，但 `global_ohlcv` 是**境外市场**（yahoo / alpha_vantage），"15:00 北京"对它不成立而源不给市场时区 ⇒ 它走 6.4 第一档，**不许按 A 股收盘时刻套** |
 | `announcement_day` | `fundamentals`、`announcements`、`macro_series` | `visible_at = 锚点列当日 00:00 北京时间`（锚点分别是 `ann_date` / `ann_time` / `as_of`；`ann_time` 带时刻时**直接用时刻**，别再折成零点） | 能算，**前提是锚点列非空**。⚠️ 粒度代价要写明：这条语义本身是**日粒度**（词表注释原话「披露日早于等于回测日期才可用」），折成当日 00:00 等于宣布「披露日凌晨即可见」，而 A 股公告**多在盘后**发布 ⇒ 相对真实可见时刻最多早一整天。**这是 `announcement_day` 自带的口径，不是本节新增的风险**；日频研究踩不到，盘中 / 分钟策略会踩到。要压实时刻属于**枚举扩展**（如加 `announcement_after_close`）= MINOR + 「常量 + 校验 + SPEC」三件套同步，**不许在重算式里偷偷加偏移**（那等于改语义却不改词表） |
 | `custom` | `realtime_quote`、`ohlcv_minute`、`sectors`、`stock_sector`、`hot_search`、`news` | 按声明的 `VisibleExpr` | ⚠️ **今天落不了地**：6 条 custom 的 `VisibleExpr` 全是中文自然语言（`"visible_at = fetch_time（实时快照，观察时刻即可见）"` `:96`、`"visible_at = bar_period_end（分钟 bar 周期结束即可见）"` `:104`），`validateDeclarations` 只判非空、不解析。两条出路：X1a 把它**结构化**（`{kind: period_end, offset: freq}` 一类），或由实现侧"看懂中文"各写一段 SQL —— 后者就是把协议语义放回注释，禁。本次定案：`fetch_time` 一族（`realtime_quote` / `sectors` / `stock_sector` / `hot_search`）按语义**等于 `ingest_time` 列**，直接取；`ohlcv_minute` 的 `bar_period_end` 算不了（要频率 + 周期长度），走 6.4；`news` 的锚点是实列 `publish_time`，直接算 |
-| `next_open` | **零声明** | 词表里有（`tellurion:pkg/domain/market/visibility.go:72`），15 个在册 `data_type` 里没有一个用它 | 无历史行需回填。规则留空**但不许删枚举值**——删取值是 breaking |
+| `next_open` | **零声明** | 词表里有（`tellurion:pkg/domain/market/visibility.go:72`），15 个契约 wire `data_type`（加 D-16 的 4 个前向类型共 19 个在册值）里没有一个用它 | 无历史行需回填。规则留空**但不许删枚举值**——删取值是 breaking |
 
 > **`stock_fundamentals` 单列一条（本节最容易做成假护栏的地方）**：这张表**已经有**一列形状完全相同的生成列——
 > `ALTER TABLE stock_fundamentals ADD COLUMN IF NOT EXISTS available_date DATE GENERATED ALWAYS AS (COALESCE(ann_date, trade_date)) STORED`（`tellurion:pkg/storage/postgres.go:476`，Migration 031，`postgres.go:456` 那行注释自己标的是 **P1-4 / 语义债**）。
@@ -215,7 +215,7 @@ verified-by: 2026-12-01 D-20（隔夜指标源）落地：新增 `market.overnig
 
 按可用性递降；**每档的代价都要写进行为说明**，否则下一位执行者会以为兜底是免费的：
 
-1. **保守兜底 `visible_at = ingest_time`**（A 集 12 张里 11 张有这列）——语义 = 「至少在导入时才可能到手」，与宏观 `as_of` 的既有裁决同形（`declarations.go:60-77`，代价「失去发布日精度」2026-10-16 已由用户接受）。**这条不是无损兜底**：该行在此时刻**之前**的任何 `as_of` 都取不到 ⇒ 用它跑历史回测是**系统性少数据**，不是"精度差一点"。
+1. **保守兜底 `visible_at = ingest_time`**（A 集 12 张里 11 张有这列）——语义 = 「至少在导入时才可能到手」，与宏观 `as_of` 的既有裁决同形（立节时 core 的 `declarations.go:60-77`，代价「失去发布日精度」2026-10-16 已由用户接受）。**这条不是无损兜底**：该行在此时刻**之前**的任何 `as_of` 都取不到 ⇒ 用它跑历史回测是**系统性少数据**，不是"精度差一点"。
 2. **拿不到 `ingest_time` 的**：A 集里唯一一张是 `ohlcv_daily_qfq`（DDL 只有 `created_at`，`NewTableMapper()` 给它的列集合也不写 `source`/`ingest_time`）⇒ 用 `created_at` 顶第一档；`stock_fundamentals` 同理被禁止写那两列（`bulk_insert_fundamentals_pit_test.go:157` 的 forbidden 名单点名 `source`/`ingest_time`/`available_date`/`created_at`），但它在 6.3 单列那条里已定：**判据走 `ann_date`，不新建列**。用 `created_at` 时要在列注释里写明「本列是 UTC 入库时刻的代理，不是源披露/收盘时刻」。
 3. **三档都拿不到 ⇒ `visible_at` 留 NULL**，读路径必须显式排除（`WHERE visible_at IS NOT NULL AND visible_at <= $as_of`）。**不补零、不猜、不回填 `trade_date`**。
 4. **禁止的第四档**：`UPDATE ... SET visible_at = trade_date` 一把梭让门变绿。这正是 `available_date` 的 COALESCE 已经犯过的形状（把"我不知道"写成"报告期截止日就能看"），§3 红线 3 就是为它写的。
