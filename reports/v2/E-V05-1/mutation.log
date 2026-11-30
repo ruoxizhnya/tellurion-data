@@ -86,3 +86,45 @@ sha256 (before)   : 2C8459FB9E633CAB0BEF886719C6BADEDFCC61F416CC5D33692DF2866BA5
 sha256 (restore)  : 2C8459FB9E633CAB0BEF886719C6BADEDFCC61F416CC5D33692DF2866BA539A1
 byte-identical    : True
 exit code         : 0   (expected 0)
+
+=== D-09 · DATA-V2-W1-CATALOG-MATRIX / mutation #4（矩阵产物与目录表） ===
+time (local)      : 2026-12-01
+command           : go test ./internal/catalog -run TestCoverageMatrix -count=1
+assets            : reports/v2/E-V05-1/coverage-matrix.csv
+                    internal/catalog/catalog.go
+sha256 (before)   : A02CBF06DB6A23D2E88521410E93D3F063E620991BE4C782EC28156460E9FBF7  coverage-matrix.csv
+                    3A77C7B4487544B8D7E56A43121041282C02808C5066B1FD64FCC7DEBA04F424  catalog.go
+
+--- 破坏 ① 删除矩阵产物 reports/v2/E-V05-1/coverage-matrix.csv ---
+  exit code       : 1   (expected non-zero)
+  failure         : FAIL —— TestCoverageMatrix: 缺少证据产物 reports/v2/E-V05-1/coverage-matrix.csv
+  restore         : 从备份整文件覆盖回原路径
+  sha256 (restore): A02CBF06DB6A23D2E88521410E93D3F063E620991BE4C782EC28156460E9FBF7
+  byte-identical  : True
+  exit code       : 0   (expected 0)
+
+--- 破坏 ② 删掉矩阵里一行标的（25 行 → 24 行，与 Entries() 漂移） ---
+  exit code       : 1   (expected non-zero)
+  failure         : FAIL —— TestCoverageMatrix: coverage-matrix.csv 与 Entries() 漂移：改表后必须重生成矩阵
+  restore         : 从备份整文件覆盖回原路径
+  sha256 (restore): A02CBF06DB6A23D2E88521410E93D3F063E620991BE4C782EC28156460E9FBF7
+  byte-identical  : True
+  exit code       : 0   (expected 0)
+
+--- 破坏 ③ 从 Entries() 删掉一项 margin_trading（24 项 → 23 项） ---
+  exit code       : 1   (expected non-zero)
+  failure         : FAIL —— panic: catalog: 内置目录表不合格: 目录条目 23 项，设计要求 24 项
+  restore         : 从备份整文件覆盖回 internal/catalog/catalog.go
+  sha256 (restore): 3A77C7B4487544B8D7E56A43121041282C02808C5066B1FD64FCC7DEBA04F424
+  byte-identical  : True
+  exit code       : 0   (expected 0)
+
+=== D-09 · 仓库级门禁随产物联动 / mutation #5 ===
+command           : go test ./internal/repoguard -run TestV2Evidence -count=1
+--- 破坏 ④ 把整个 reports/v2/E-V05-1 目录移走（产物 + 日志一起消失） ---
+  exit code       : 1   (expected non-zero)
+  failing rule    : R-B —— 缺失的 E-ID 列表：E-V05-1（目录缺失）
+  restore         : 从备份整体移回目录
+  sha256 (restore): A02CBF06DB6A23D2E88521410E93D3F063E620991BE4C782EC28156460E9FBF7  coverage-matrix.csv
+  byte-identical  : True
+  exit code       : 0   (expected 0)

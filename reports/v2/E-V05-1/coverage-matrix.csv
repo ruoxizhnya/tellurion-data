@@ -1,0 +1,25 @@
+资产ID,资产,维度,字段,频率,时点,存储,PIT,owner,成本,SLO,覆盖,缺口原因,计划批次
+capital_flow,个股资金流,股票自身与微结构,main_net、main_buy_amount、main_sell_amount、super_net、large_net、medium_net、small_net、main_net_ratio、retail_net、retail_net_ratio,日频,收盘后,market.capital_flow,after_close：trade_date 收盘后可见,数据组,免费源（eastmoney、tushare_moneyflow）,覆盖率≥95% 标的、延迟≤1 交易日,已接入,无,—
+margin_trading,两融余额与担保,股票自身与微结构,未接入,未接入,未接入,未接入,未接入,数据组（待指派）,未接入,未接入,未接入,无两融表与 connector 声明（V-16.P2 补项）,W5 · D-15（DATA-V2-W1-WIDTH-BACKFILL）
+ohlcv_daily,A股日线（前复权）与复权基准,股票自身与微结构,open、high、low、close、volume、turnover、trade_days；复权基准 base_date、base_factor、reason,日频,收盘后（15:00 后可取）,market.ohlcv_daily_qfq、market.adjust_baseline_changes,after_close：可见时间取 trade_date 收盘后锚点；复权基准变更只追加账本不回改历史,数据组,免费源（tushare、mootdx）,覆盖率≥99% 交易日、延迟≤当日 18:00,已接入,无,—
+ohlcv_minute,A股分钟线,股票自身与微结构,ts、open、high、low、close、volume、amount、source,1 分钟,交易时段分钟收线,market.ohlcv_minute,trade_time 快照时刻（分钟收线后可见）,数据组,免费源（mootdx）,覆盖率≥95% 标的×交易日、延迟≤1 交易日,已接入,无,—
+realtime_quote,实时五档快照,股票自身与微结构,price、open、high、low、last_close、volume、amount、买卖五档价量（bid1..5、ask1..5）,秒级快照,盘中实时,market.realtime_quote,trade_time 快照时刻（实时数据不可回填）,数据组,免费源（mootdx）,快照间隔≤3s、丢包率≤1%,已接入,无,—
+reference_master,标的主数据与交易日历,股票自身与微结构,symbol、name、exchange、industry、list_date、delist_date、status；trade_date、is_trading_day、exchange,日频＋事件,每交易日盘前＋上市变更日,market.stocks、market.trading_calendar,as-of：list_date/delist_date 界定可交易区间；日历主键只有 trade_date，不按最近写入来源漂移,数据组,免费源＋内部维护,交易日历覆盖≥10 年、主数据日更、退市当日标记,已接入,无,—
+unlock_pledge_change,解禁、增减持与质押,股票自身与微结构,未接入,未接入,未接入,未接入,未接入,数据组（待指派）,未接入,未接入,未接入,无解禁/增减持/质押结构化表，公告仅标题级（V-16.P2 补项）,W5 · D-15（DATA-V2-W1-WIDTH-BACKFILL）
+daily_basic,每日估值指标,财务与基本面,pe、pe_ttm、pb、ps、ps_ttm、dv_ratio、total_mv、circ_mv,日频截面,收盘后,market.daily_basic,trade_date 收盘后截面值（本表无 ann_date，不混财报锚点）,数据组,免费源（tushare_daily_basic）,覆盖率≥95% 标的、延迟≤1 交易日,已接入,无,—
+dividends_splits,分红与拆股,财务与基本面,ann_date、rec_date、pay_date、div_amt、stk_div、stk_ratio、cash_ratio；stk_div_ratio、cash_div_ratio,事件,公告日,market.dividends、market.splits,ann_date 公告日；与 adjust_baseline 复权基准账本对账,数据组,免费源（tushare）,事件当日入库、与复权基准差异可解释,已接入,无,—
+etf_shares,ETF 份额,财务与基本面,未接入,未接入,未接入,未接入,未接入,数据组（待指派）,未接入,未接入,未接入,无 ETF 份额表与 connector 声明（V-16.P2 补项）,W5 · D-15（DATA-V2-W1-WIDTH-BACKFILL）
+fundamental,财报三表与财务指标,财务与基本面,ann_date、end_date、available_date；pe、pb、ps、roe、roa、debt_to_equity、gross_margin、net_margin、revenue、net_profit、total_assets、total_liab,事件（报告期）,披露日,market.stock_fundamentals,visible_on_announcement_day：锚点 ann_date；available_date=COALESCE(ann_date、trade_date),数据组,免费源（tushare）,覆盖率≥95% 上市公司、披露后 T+1 入库,已接入,无,—
+index_constituents,指数成分（as-of）,财务与基本面,index_code、symbol、in_date、out_date、weight,事件（指数调整日）,调整生效日,market.index_constituents,as-of：in_date/out_date 区间，禁止用当前成分回测历史,数据组,免费源（tushare）,调整日 T+1 入库、区间无重叠,已接入,无,—
+announcements_news_hot,公告、新闻与热搜情绪,国内宏观/产业链/情绪,公告 ann_id、ann_title、ann_time、ann_type；新闻 news_id、title、publish_time；热搜 rank、keyword、snapshot_time、heat,事件＋快照,发布即入,market.announcements、market.news、market.hot_search,ann_time/publish_time/snapshot_time 发布时刻；不做事后回填,数据组,免费源（juchao、eastmoney、xueqiu）,公告覆盖率≥95%、延迟≤1 小时,已接入,无,—
+macro_calendar,宏观发布日历,国内宏观/产业链/情绪,未接入,未接入,未接入,未接入,未接入,数据组（待指派）,未接入,未接入,未接入,无宏观发布日历表与声明（V-16.P2 补项）,W5 · D-15（DATA-V2-W1-WIDTH-BACKFILL）
+macro_series,国内宏观序列,国内宏观/产业链/情绪,as_of、obs_date、指标列（GDP、CPI、PPI、PMI、M2 等）,月频/季频（发布驱动）,官方发布日,quant.macro_series（B 集同步腿）,visible_on_announcement_day：锚点取 as_of（导入时刻）而非 obs_date,数据组,免费源（tushare_macro）,关键指标覆盖率≥90%、发布后 T+1 入库,已接入,无,—
+sector_snapshot,板块快照与个股板块映射,国内宏观/产业链/情绪,sector_code、sector_name、category、trade_date、change_pct、leading_symbol；映射 symbol、sector_code,日频,收盘后,market.sectors、market.stock_sector_map,trade_date 收盘后可见；个股映射按写入时刻 as-of,数据组,免费源（eastmoney_sectors）,板块覆盖率≥90%、延迟≤1 交易日,已接入,无,—
+top_list_limit_up,龙虎榜与涨停池,国内宏观/产业链/情绪,top_list：net_buy、buy_amount、sell_amount、reason；limit_up_pool：limit_price、first_time、last_time、limit_times、continuous,日频,收盘后,market.top_list、market.limit_up_pool,after_close：trade_date 收盘后可见,数据组,免费源（eastmoney_toplist）,交易日覆盖率≥99%、延迟≤当日 20:00,已接入,无,—
+fx_cnh,USD/CNH 汇率,外盘/汇率/亚太,未接入,未接入,未接入,未接入,未接入,数据组（待指派）,未接入,未接入,未接入,无汇率表与 connector 声明（V-32.P1 隔夜指标之一）,W6 · D-20（DATA-V2-W1-OVERNIGHT-SOURCE）
+global_ohlcv,境外日线（美股与亚太指数）,外盘/汇率/亚太,symbol、trade_date、open、high、low、close、volume、adj_close,日频,对应市场收盘后,market.global_ohlcv,对应市场收盘后可见；时区与交易日历按源市场对齐,数据组,免费源（yahoo_finance、alpha_vantage）,覆盖率≥90% 池内标的、延迟≤1 交易日,已接入,无,—
+offshore_rates_risk,美债收益率与风险偏好（US10Y、A50、VIX）,外盘/汇率/亚太,未接入,未接入,未接入,未接入,未接入,数据组（待指派）,未接入,未接入,未接入,无 US10Y/A50/VIX 表与声明（V-32.P1 隔夜指标）,W6 · D-20（DATA-V2-W1-OVERNIGHT-SOURCE）
+convertible_bonds,可转债条款状态机,衍生品/制度红利/内部镜像,未接入,未接入,未接入,未接入,未接入,数据组（待指派）,未接入,未接入,未接入,无可转债下修/强赎状态机与声明（V-16.P3，ADR 门禁未立）,W5 · D-16（DATA-V2-W1-NEW-ASSET-DECL）
+options_iv,期权 IV 曲面、PCR 与基差,衍生品/制度红利/内部镜像,未接入,未接入,未接入,未接入,未接入,数据组（待指派）,未接入,未接入,未接入,无期权合约模型与声明（V-16.P3 新资产类别，ADR 门禁未立）,W5 · D-16（DATA-V2-W1-NEW-ASSET-DECL）
+treasury_futures,国债期货期限结构,衍生品/制度红利/内部镜像,未接入,未接入,未接入,未接入,未接入,数据组（待指派）,未接入,未接入,未接入,无国债期货期限结构模型与声明（V-16.P3，ADR 门禁未立）,W5 · D-16（DATA-V2-W1-NEW-ASSET-DECL）
+governance_blacklist,治理名单（处罚与黑名单）,审计与失效环境闭环,未接入,未接入,未接入,未接入,未接入,数据组（待指派）,未接入,未接入,未接入,无处罚/黑名单结构化源（V-31.P1 治理名单）,W6 · D-19（DATA-V2-W1-GOVERNANCE-SOURCE）
