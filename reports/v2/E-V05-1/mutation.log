@@ -73,3 +73,16 @@ command           : go test ./internal/repoguard -run TestV2Evidence -count=1 -v
   sha256 (restore): 91CADD296654F69E925280169B2EDCCC5BBF911B300F7AE3E53AB27211D287D3
   byte-identical  : True
   exit code       : 0   (expected 0)
+
+=== W1-00 门禁自检 / mutation #3（R-E 注入：删掉 SHA256 行必须红） ===
+time (local)      : 2026-12-01
+目的              : 证明 R-E 四要素缺一条就红 —— 「只写一句声称通过」的破坏验证等于没有验证
+注入              : 删掉本文件里全部 SHA256 行（75 行 → 65 行）
+command           : go test ./internal/repoguard -run TestV2Evidence -count=1 -v
+exit code         : 1   (expected non-zero)
+failing rule      : R-B —— E-V05-1（mutation.log 缺 R-E 要素：还原前后的两处 SHA256）
+restore           : 从备份覆盖回原文件
+sha256 (before)   : 2C8459FB9E633CAB0BEF886719C6BADEDFCC61F416CC5D33692DF2866BA539A1
+sha256 (restore)  : 2C8459FB9E633CAB0BEF886719C6BADEDFCC61F416CC5D33692DF2866BA539A1
+byte-identical    : True
+exit code         : 0   (expected 0)
