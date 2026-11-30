@@ -105,6 +105,7 @@ func TestParseDataVersion(t *testing.T) {
 		{"empty count", "1d:2026-10-22+n=#c=0123456789abcdef", false, "", 0, ""},
 		{"empty watermark", "1d:+n=2#c=0123456789abcdef", false, "", 0, ""},
 		{"blank", "   ", false, "", 0, ""},
+		{"count overflows int64", "1d:2026-10-22+n=99999999999999999999#c=0123456789abcdef", false, "", 0, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

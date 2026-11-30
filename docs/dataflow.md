@@ -1,7 +1,7 @@
 ---
 status: active
 last-verified: 2026-11-30
-verified-by: 2026-11-30 文档复核（新增 v2 目标指针 / 目标增量节与本次治理修复；仅文档复核，未重验代码现状）；此前：代码-文档对齐审计 —— 传输/调度归属按 `a96d836` 后代码订正；作业层链路与 `/api/sync/*` 实际接线核对
+verified-by: 2026-11-30 v2 施工收口——新增 §2「数据版本 `data_version`」（批次坐标 + 内容指纹，四点用例）与「只读研究快照导出」（PIT / 不可变 `export_id` / 未引用 7 天清理 / 无对象存储时流式零落盘），不变量 12–13；此前：2026-11-30 文档复核（新增 v2 目标指针 / 目标增量节与本次治理修复；仅文档复核，未重验代码现状）；更早：代码-文档对齐审计 —— 传输/调度归属按 `a96d836` 后代码订正；作业层链路与 `/api/sync/*` 实际接线核对
 ---
 
 # Dataflow — tellurion-data
@@ -116,7 +116,31 @@ core（回测/实盘）   analytics（基准/归因）   strategy（资产）   
 >
 > 「已登记 / 未登记」的唯一判据是 `ParseDataVersion` 的形状匹配。旧值、供应商批次号等未登记版本**不进**一致性判定，导出面会显式标注（见下文「只读研究快照导出」）。
 
+### 只读研究快照导出（DATA-V2-READONLY-SNAPSHOT-EXPORT，2026-11-30）
 
+`GET /datasets/{hash}/export?format=json` = **一次 `resolve` 的持久化**（`ADR-042` D1）：导出由 `Snapshot` 读回的物化数据生成，不重新取数、不重新算 hash、不新建 Manifest。
+
+```
+ExportPackage {
+  export_id, dataset_hash, format, as_of,
+  data_version_registered,        // false ⇒ 该版本「未登记」，禁做重放一致性判定（D7）
+  metadata { universe(+hash), window, frequency, data_version, calendar_hash, adjustment_basis },
+  bars { symbol: [ {…OHLCV, visible_at} ] }
+}
+```
+
+四条硬规则：
+
+1. **导出即 PIT（D10）**：逐行验 `visible_at <= as_of`；出现未来行或行缺 `visible_at` ⇒ **导出失败**（500 `export_pit_violation`），绝不静默丢弃那一行。包的 `as_of` 来自数据集本身，不提供改 `as_of` 的参数——需要另一个 `as_of` 就是另一份导出包（先按新 `as_of` 重新 resolve）。
+2. **不可变 + 幂等（D6）**：`export_id = sha256(hash | as_of | format)[:16]`，只是**存储坐标**（身份仍是 `dataset_snapshot_hash`）。同 `export_id` 同字节 = 幂等命中；同 `export_id` 异字节 = 500 `export_conflict`，**不覆盖**。`X-Export-SHA256` 是包字节指纹，同一请求两次必须相等。
+3. **不落生产面（D2）**：导出物不进生产库、不进缓存、不注册为可交易资产；产物落在研究区对象存储或直接流给调用方。
+4. **存储与清理（D6）**：宿主机没有对象存储 ⇒ `httpapi` 不装 `ExportStore` ⇒ **流式返回、服务端零落盘**，不因缺基础设施阻塞；装了则按 `export_id` 落不可变副本。未被任何 run / 研究任务引用的对象 7 天后回收（`ExportTTL` / `ExportRetentionCutoff`），被引用的对象随引用 run 的保留期（core 的 `CORE-RESULT-RETENTION`），不由本仓回收。清理截止时间由调用方注入，用例不依赖真实等待。
+
+> 「未登记」的判据是上一节 `ParseDataVersion`：`data_version_registered=false` 的包**原值照回显**（否则六分量 hash 不可复算），但消费方不得据此声明重放一致。
+>
+> 用例：`TestSnapshotExport_FutureRowRejected`（未来行 500 + 明确码）、`TestSnapshotExport_ImmutableAndIdempotent`（两次逐字节一致 + 命中同一对象）、`TestSnapshotExport_UnregisteredVersionLabeled`、`TestSnapshotExport_ConflictIs500`；构建与清理策略在 `internal/serving/export_test.go`（`TestBuildExport_*`、`TestMemoryExportStore_ReapsUnreferencedAfterTTL`）。
+
+## 3. 失败模式（每一处 fail-closed 都要能指名）
 
 | 失败点 | 症状 | 兜底 |
 |---|---|---|
@@ -150,6 +174,7 @@ core（回测/实盘）   analytics（基准/归因）   strategy（资产）   
 10. **两条入口共用一条写侧链**：HTTP 投点（`assembly.Write`）与作业管线（`assembly.Pipeline`）对同一批数据必须产出逐字段相同的 `store.Point`（用例 `TestWriteAndPipelineAgreeOnTheSameBatch`）——分叉就是本仓内部复活两个真相。
 11. **复权基准全局固定**：同一 `(symbol, trade_date)` 的 qfq 价与请求窗口无关（用例 `TestFetchDailyOHLCV_BaselineIsPinnedAcrossWindows`）；改基准只能走 `baseline_date + overwrite=true`，并在 `market.adjust_baseline_changes` 留下 `previous_*` 齐全的 manual 记录（ADR-0011）。
 12. **`data_version` 由内容派生**（§2「数据版本」）：同批数据两次 resolve 同值，改一行 / 改票池必变，且与时钟无关（用例 `TestDataVersion_StableAcrossResolves` / `TestDataVersion_ChangesOnRowEdit` / `TestDataVersion_ChangesOnUniverseEdit` / `TestDataVersion_NotTimeDerived`）。
+13. **导出包是 PIT 且不可变**（§2「只读研究快照导出」）：身份复用六分量 + `as_of`，每行带 `visible_at`；未来行导出失败而非静默丢弃；同 `export_id` 同字节幂等、异字节必须响亮失败（用例 `TestSnapshotExport_*`）。
 
 ## 5. 与契约文档的关系
 

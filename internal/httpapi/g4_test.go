@@ -62,6 +62,64 @@ func TestDataEndpointsFailClosedWhileDependencyUnavailableAndHeal(t *testing.T) 
 	assert.Equal(t, 1, sink.calls, "恢复后同一进程应能正常接单")
 }
 
+// TestAllDataRoutesFailClosedWhenDependencyUnavailable 是 G4 ⑤ 的全路由版：
+// 依赖不可用时**每一条业务路由**都必须 503 `dependency_unavailable`，
+// 而不是 500 / 空 200 / 404。探针（`/healthz`、`/readyz`）不读库，不在表里。
+func TestAllDataRoutesFailClosedWhenDependencyUnavailable(t *testing.T) {
+	var up atomic.Bool
+	reg, err := assembly.DeclarationsRegistry()
+	require.NoError(t, err)
+	clock := func() time.Time { return time.Date(2026, 10, 25, 3, 4, 5, 0, time.UTC) }
+	writer, err := assembly.New(reg, &capturedSink{}, clock)
+	require.NoError(t, err)
+
+	routes := New(newTestAggregator(t, []string{"600519.SH"}),
+		WithAuthorizer(allowAllAuthorizer{}),
+		WithPoints(writer),
+		WithSync(newFakeSyncStore()),
+		WithExports(serving.NewMemoryExportStore()),
+		WithAvailability(up.Load),
+	).Routes()
+
+	cases := []struct{ method, path, body string }{
+		{http.MethodGet, resolveQuery, ""},
+		{http.MethodGet, "/datasets/abc", ""},
+		{http.MethodGet, "/datasets/abc/export", ""},
+		{http.MethodPost, "/ingest/points", pointsBody},
+		{http.MethodPost, "/api/ingest/raw", `{}`},
+		{http.MethodPost, "/api/v1/ohlcv/bulk", `{}`},
+		{http.MethodGet, "/api/evidence", ""},
+		{http.MethodGet, "/api/evidence/abc", ""},
+		{http.MethodGet, "/stocks", ""},
+		{http.MethodGet, "/ohlcv/600519.SH", ""},
+		{http.MethodGet, "/index/000300/constituents", ""},
+		{http.MethodGet, "/api/v1/stocks/listing-windows", ""},
+		{http.MethodGet, "/api/v1/stocks/600519.SH", ""},
+		{http.MethodGet, "/api/v1/trading/calendar", ""},
+		{http.MethodGet, "/api/sync/jobs", ""},
+		{http.MethodPost, "/api/sync/jobs", `{}`},
+		{http.MethodGet, "/api/sync/jobs/j1", ""},
+		{http.MethodPost, "/api/sync/jobs/j1/cancel", ""},
+		{http.MethodPost, "/api/sync/jobs/j1/retry", ""},
+		{http.MethodGet, "/api/sync/jobs/j1/progress", ""},
+		{http.MethodGet, "/api/sync/schedules", ""},
+		{http.MethodPost, "/api/sync/schedules", `{}`},
+		{http.MethodPut, "/api/sync/schedules/1", `{}`},
+		{http.MethodDelete, "/api/sync/schedules/1", ""},
+		{http.MethodPost, "/api/sync/schedules/1/toggle", ""},
+		{http.MethodPost, "/api/sync/schedules/1/run", ""},
+		{http.MethodGet, "/api/sync/workers", ""},
+		{http.MethodGet, "/api/sync/scheduler/stats", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
+			rec := doJSON(t, routes, tc.method, tc.path, tc.body)
+			require.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
+			assert.Equal(t, "dependency_unavailable", errorCodeOf(t, rec.Body.Bytes()))
+		})
+	}
+}
+
 // G4 ①：读路径的 PG 连接失败必须映射成 503 dependency_unavailable，
 // 而不是被 writeError 的兜底读成 500。
 func TestResolveMapsDependencyUnavailableTo503(t *testing.T) {

@@ -36,6 +36,7 @@
 | DATA-ROUTE-COUNT-CLARIFY | 路由计数口径统一：29 = 业务 27 + 探针 2 | 2026-11-13 | 见本条 | [施工记录](#DATA-ROUTE-COUNT-CLARIFY) |
 | DATA-REFDATA-JOB-WRITE | 参考数据作业级写入：约束核对 + 退市覆盖收口 | 2026-11-12 | `8c59035`、`1a6f03c` | [原文](#DATA-REFDATA-JOB-WRITE) |
 | DATA-V2-DATA-VERSION-SEMANTICS | `data_version` 语义：批次坐标 + 内容指纹（同批同值 / 改一行即变 / 非时钟派生） | 2026-11-30 | 见本条 | [施工记录](#DATA-V2-DATA-VERSION-SEMANTICS) |
+| DATA-V2-READONLY-SNAPSHOT-EXPORT | 只读研究快照导出：PIT 包 + 不可变 `export_id` + 未引用 7 天清理 | 2026-11-30 | 见本条 | [施工记录](#DATA-V2-READONLY-SNAPSHOT-EXPORT) |
 
 ---
 
@@ -1086,5 +1087,31 @@
 - **判据**：`TestDataVersion_StableAcrossResolves`（同数据两次同值，间隔 5ms）、`TestDataVersion_ChangesOnRowEdit`（只改一行 close）、`TestDataVersion_ChangesOnUniverseEdit`（加一只票）、`TestDataVersion_NotTimeDerived`（期望值在测试内独立算出，不回调被断言的实现；并断言不含当日日切日期）。`TestParseDataVersion` 钉住登记形状（含分钟水位带 `+08`、大小写、缺段等 10 条）。
 - **破坏验证（真做真还原）**：① `composeDataVersion` 临时换成 `sha256(time.Now().UnixNano())` ⇒ 四条用例全红；② 换成日切日期（`time.Now().UTC().Format("20060102")` 的哈希）⇒ `ChangesOnRowEdit` / `ChangesOnUniverseEdit` / `NotTimeDerived` 红（`StableAcrossResolves` 在同一天内按构造无法区分日切，已如实登记）；逐字节还原后四条全绿。
 - **文档**：`docs/dataflow.md` §2 新增「数据版本 `data_version`」节 + 不变量 12；`docs/api-schema.md` §1 路由行与该节末补引用（语义只在 dataflow 一处成文，api-schema 只指路不重述）。
+
+<a id="DATA-V2-READONLY-SNAPSHOT-EXPORT"></a>
+### DATA-V2-READONLY-SNAPSHOT-EXPORT · 只读研究快照导出（复用 PIT 与快照身份） [P2] ✅ 2026-11-30
+
+> 档 5（v2 门禁）· 来源：v2 目标 §4·data + `ADR-042`（D2/D6/D7/D10）· 依赖：`DATA-V2-DATA-VERSION-SEMANTICS`（导出物必须带可信的 `data_version`）
+
+- **① 目标**：给研究 / 分析侧一份**不可变、只读、无生产能力**的数据快照导出，身份复用 `dataset_snapshot_hash` 六项，不新建 Manifest、不产生第二套身份。
+- **② 上下文（实测）**：本仓已有 `/datasets/resolve`（快照身份 + `metadata.data_version`）与 `/datasets/{hash}` 读面，`internal/serving/aggregator.go:138-149` 已按六项算 `dataset_hash`；**没有**导出面（bundle / 流式下载）。
+- **③ 要求（ADR-042 的硬约束）**：① 导出内容 = 一次 resolve 的持久化，带每行 `visible_at` 与包的 `as_of`；② 包内出现 `visible_at > as_of` 的行 ⇒ **导出失败**（不静默丢弃）；③ `data_version` 与生产同算法同值，未定语义前标「未登记」；④ 未被引用的导出物 **7 天**清理，被引用则随引用 run 的保留期（`CORE-RESULT-RETENTION`）；⑤ 宿主机无对象存储时**流式导出、服务端零落盘**，不因缺基础设施阻塞；⑥ 导出物不可变：内容相同命中同一 `export_id`，不同 `as_of` 就是不同包。
+- **④ 约束与非目标**：不写生产库 / 生产缓存、不注册为可交易或可选包资产、不做因子计算、不存回测结果；**不新增数据库表**（研究区用现有对象存储或流式）。
+- **⑤ 验收**（可机械执行）：① `go test ./internal/httpapi -run 'TestSnapshotExport_FutureRowRejected|TestSnapshotExport_ImmutableAndIdempotent|TestSnapshotExport_UnregisteredVersionLabeled' -count=1` PASS；② 导出包逐项可验：含六项身份 + `as_of` + 每行 `visible_at`，且 `sha256(bundle)` 在两次同请求下相等；③ 破坏验证：夹具塞入 `visible_at > as_of` 的行 ⇒ ① 的第一条红（导出失败且错误码明确）；把 `data_version` 改成随机值 ⇒ 「同请求两次命中同一对象」红；④ 清理策略：未被引用对象 7 天后被回收（可用 `--as-of` 注入时间测试，不依赖真实等待）。
+- **⑥ 边界**：导出面与清理策略在本仓；引用关系记在 core provenance / orchestration 证据坐标；粗筛消费归 `tellurion-agent`（受 `ADR-042` D11 触发度量约束）。
+
+**施工记录（2026-11-30）**：
+
+- **端点**：`GET /datasets/{hash}/export?format=json`（业务路由 27→28、总数 29→30；`GET /datasets/{hash}` 与 `GET /datasets/{hash}/export` 是两个模式，ServeMux 取更具体者，不冲突）。鉴权档位与读面一致（`service|viewer|trader|admin`），`servedPolicy` 与 `TestRouteTableEqualsServedPolicy`（逐条点名 30 条）同批更新。
+- **构建（`internal/serving/export.go`）**：`BuildExport` 把一次 `Snapshot` 折成 `ExportPackage{export_id, dataset_hash, format, as_of, data_version_registered, metadata(六分量原值), bars(每行带 visible_at)}`；`export_id = sha256(hash|as_of(RFC3339Nano)|format)[:16]`（存储坐标，不是身份）；`sha256(bundle)` 由 `Export.Digest` 带出，不进 JSON（避免自引用）。
+- **PIT 守卫**：逐行 `visible_at <= as_of`，未来行或缺 `visible_at` ⇒ `ErrExportPITViolation` ⇒ 500 `export_pit_violation`（按 symbol 排序遍历，错误可复现）。不提供改 `as_of` 的参数：换 `as_of` 就重新 resolve，是另一份包（D10）。
+- **不可变 / 幂等**：`ExportStore`（`Put/Get/MarkReferenced/Reap`）+ 进程内 `MemoryExportStore`：同 `export_id` 同字节幂等、异字节 `ErrExportConflict` ⇒ 500 `export_conflict`；`Server` 未装 `ExportStore` 时只流式返回、零落盘（D6 最后一条），装了才落不可变副本。
+- **清理策略**：`ExportTTL = 7 天`、`ExportRetentionCutoff(now)`；`Reap(cutoff)` 只回收「早于 cutoff 且未被引用」的对象，被引用的随引用 run 保留（core `CORE-RESULT-RETENTION`）。截止时间由调用方注入，用例用注入 now 复现 8 天后回收，不依赖真实等待。
+- **未登记版本**：`data_version_registered = IsRegisteredDataVersion(metadata.data_version)`；false 时**原值照回显**（否则六分量 hash 不可复算），消费方不得据此声明重放一致（D7）。
+- **判据**：`TestSnapshotExport_FutureRowRejected`（缓存里塞 `visible_at > as_of` 的行 ⇒ 500 + `export_pit_violation`，报文点名 symbol）、`TestSnapshotExport_ImmutableAndIdempotent`（间隔 5ms 两次导出逐字节一致、同 `export_id`、`X-Export-SHA256` = sha256(body)、对象字节 = 响应体；`format=csv` ⇒ 400）、`TestSnapshotExport_UnregisteredVersionLabeled`、`TestSnapshotExport_ConflictIs500`、`TestSnapshotExport_UnknownHashIs404`、`TestSnapshotExport_UnwiredFailsClosed`；`internal/serving/export_test.go` 覆盖 `BuildExport` 的 PIT/格式/空 `as_of`/NaN 编码失败与 `export_id` 派生、`MemoryExportStore` 的不可变与 7 天回收。
+- **破坏验证（真做真还原）**：① 把 `validateExportPIT` 改成直接 `return nil` ⇒ `TestSnapshotExport_FutureRowRejected`（及 serving 两条）红；② 把 `BuildExport` 里的 `metadata.data_version` 临时改成 `random-<UnixNano>` ⇒ `TestSnapshotExport_ImmutableAndIdempotent` 红（服务端以 `export_conflict` 拒第二次）；逐字节还原后全绿。
+- **覆盖率**：`internal/serving` 95.8%（新增 `export.go` / `export_store.go` 函数级 100%）；`internal/httpapi` 82.1%（新增 `handleSnapshotExport` 100%；基线 73.6%，为达 80% 补了一条「28 条业务路由依赖不可用全 503」的守卫与 retry/delete/toggle/store 错误分支用例，均为真实行为，未用 nolint / 排除）。
+- **文档**：`docs/dataflow.md` §2 新增「只读研究快照导出」+ 不变量 13；`docs/api-schema.md` §1 新路由行、§2 两个错误码、路由计数 30/28、守卫清单；`AGENTS.md` 路由数 30。
+
 
 

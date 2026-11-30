@@ -35,4 +35,11 @@ var (
 	ErrEvidenceNotFound = errors.New("serving: evidence record not found")
 	// ErrSnapshotMismatch 是内容与 hash 不符（500 + 告警）。
 	ErrSnapshotMismatch = errors.New("serving: dataset snapshot content does not match its hash")
+	// ErrExportPITViolation 是导出包里出现 `visible_at > as_of`（或缺 `visible_at`）
+	// 的行。按 `ADR-042` D10 导出必须 fail-visible：静默丢弃「未来行」等于把
+	// 一份被篡改的快照伪装成合法 PIT 包。
+	ErrExportPITViolation = errors.New("serving: export package contains rows not visible at as_of")
+	// ErrExportConflict 是同一 `export_id` 下出现不同字节。导出物不可变
+	// （`ADR-042` D6）：内容变了必须是新 id，绝不覆盖已有对象。
+	ErrExportConflict = errors.New("serving: export object already exists with different content")
 )

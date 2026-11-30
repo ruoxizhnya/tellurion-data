@@ -36,7 +36,7 @@ core / analytics / strategy / agent
 |---|---|---|---|---|
 | 采集 Ingestion | `DataSource` / `Quota` / `RawPayload` / `content_hash` | 外部 API 变（tushare 改字段、东财反爬） | `internal/ingest` | **本仓**：`internal/ingest`（`declarations_*.go` + `adapter.go` 9 方法面）+ `internal/transport/tushare`；core `pkg/data` 已于 `a96d836`（2026-11-08）删除 |
 | 规范化 Normalization | `TradingCalendar` / `CorporateAction` / `PITAlignment` / `Board` | 数据口径变 | `internal/normalize` | **本仓**：`internal/normalize`（`Aggregate` / `VisibleAsOf`）+ `internal/ingest`（`ETLPipeline` / `ValidatePoints` / `GatePoints` / `Deduplicate`）；core `pkg/data/source/etl.go` 已删 |
-| 供给 Serving | `Provider` / `OHLCV` / `Quote` / **`SeriesSpec`** | 消费者需求变 | `internal/serving` | **本仓**：`internal/serving`（`Resolve` / `Snapshot` / `legacy.go` 兼容端口）+ `internal/httpapi` 的读 handlers；core `pkg/marketdata` 只剩 HTTP 客户端 |
+| 供给 Serving | `Provider` / `OHLCV` / `Quote` / **`SeriesSpec`** | 消费者需求变 | `internal/serving` | **本仓**：`internal/serving`（`Resolve` / `Snapshot` / `export.go` 只读快照导出 / `legacy.go` 兼容端口）+ `internal/httpapi` 的读 handlers；core `pkg/marketdata` 只剩 HTTP 客户端 |
 | 派生 Derived | `Factor` / `ICEntry` / `ZScore` | 因子定义变 | **不迁入本仓**（ADR-037：owner=core，消费点按需求值） | core：`pkg/storage/cache.go`（`factor_returns` / `ic_analysis` 的写；`factor_cache` 已于 Migration 066 删表）+ `pkg/backtest/cache/factor_cache.go` + `pkg/mining`（**仍在 core**，因子读面不在本仓；`pkg/data/factor*.go` 已随 `a96d836` 删除） |
 | 证据 Evidence | `Citation` / `Provenance` | 可追溯性要求变 | `internal/evidence` | **本仓（2026-11-12 起，ADR-0010）**：`internal/evidence`（脱敏 / 规范化哈希 / 保留期）+ `internal/store/evidence.go`（`ingest.raw` 读写+清理）+ `internal/httpapi/evidence.go`（`POST /api/ingest/raw`、`GET /api/evidence[/{content_hash}]`）；core 只保留 `GET /api/evidence/{content_hash}` 读反代（按 `/api/sync/*` 同族登记为本仓入口，不标 `x-served-by`），不持有第二份存储 |
 | 同步编排 Sync | `SyncJob` / `Schedule` / `WorkerPool` / `Backpressure` | 调度策略变 | `internal/sync` | **2026-11-10 起已在本仓**：`internal/sync`（package `syncjob`，队列 + cron + Worker + Scheduler）、`internal/transport/tushare`（传输）、`cmd/dataservice` 的装配；core 侧 `pkg/sync` 与 `cmd/data` 已随 `a96d836` 删除 |
@@ -131,6 +131,6 @@ contracts（协议类型） + kit（logging/http/db）
 
 > 本节只记**本仓在 v2.0 中会多做什么**，是目标而非现状；现行行为以上文与三份契约为准。v2.0 的唯一目标真相在 `tellurion-docs:docs/design/v2-0-target-architecture.md`，本仓不复制其正文；施工只认 `tellurion:docs/TASKS.md` 的工单，所需 ADR 未 `Accepted` 前不得当成已批准，未触发不建设。（2026-11-30 增补）
 
-- **本仓增量**：按真实痛点提供**只读研究快照导出**（复用现有 PIT 与快照身份；边界见已生效的 `ADR-042`）；按 S3 增加低成本日频宽度。
-- **门禁关联**：P1c（策略集宽度 / 免幸存者偏差）；P1a② 的硬前置 `DATA-V2-DATA-VERSION-SEMANTICS`（`data_version` 必须内容派生、可复算、稳定，ODR-075 D2）；只读研究快照需求触发 P2 粗筛侧车。
+- **本仓增量**：**只读研究快照导出已落地（2026-11-30）**——`GET /datasets/{hash}/export`，复用现有 PIT 与快照身份（边界见已生效的 `ADR-042`；语义见 `dataflow.md` §2）；按 S3 增加低成本日频宽度（未开工）。
+- **门禁关联**：P1c（策略集宽度 / 免幸存者偏差）；P1a② 的硬前置 `DATA-V2-DATA-VERSION-SEMANTICS`（✅ 2026-11-30 落地：`data_version` 内容派生、可复算、稳定，ODR-075 D2）；只读研究快照需求触发 P2 粗筛侧车。
 - **不变边界**：不计算因子、不写生产缓存（`factor_cache` 写者不恢复）、不存回测结果、不做逐 bar / 逐笔取数。

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -17,15 +18,17 @@ import (
 
 // fakeSyncStore 只实现测试用到的行为，其余返回零值。
 type fakeSyncStore struct {
-	jobs      map[string]syncjob.Job
-	schedules map[int64]syncjob.Schedule
-	createErr error
-	cancelErr error
-	retryErr  error
-	updateErr error
-	toggleErr error
-	runErr    error
-	enqueued  []string
+	jobs        map[string]syncjob.Job
+	schedules   map[int64]syncjob.Schedule
+	createErr   error
+	cancelErr   error
+	retryErr    error
+	updateErr   error
+	toggleErr   error
+	runErr      error
+	listErr     error
+	scheduleErr error
+	enqueued    []string
 }
 
 func newFakeSyncStore() *fakeSyncStore {
@@ -53,6 +56,9 @@ func (f *fakeSyncStore) GetJob(_ context.Context, id string) (syncjob.Job, error
 }
 
 func (f *fakeSyncStore) ListJobs(_ context.Context, filter syncjob.JobFilter) ([]syncjob.Job, error) {
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
 	out := make([]syncjob.Job, 0, len(f.jobs))
 	for _, job := range f.jobs {
 		if filter.Status != "" && job.Status != filter.Status {
@@ -115,6 +121,9 @@ func (f *fakeSyncStore) RetryJob(_ context.Context, id string) error {
 }
 
 func (f *fakeSyncStore) CreateSchedule(_ context.Context, in syncjob.ScheduleInput) (syncjob.Schedule, error) {
+	if f.scheduleErr != nil {
+		return syncjob.Schedule{}, f.scheduleErr
+	}
 	sched := syncjob.Schedule{ID: 1, Name: in.Name, JobType: in.JobType, Cron: in.Cron, Params: in.Params, IsActive: in.IsActive}
 	f.schedules[1] = sched
 	return sched, nil
@@ -593,5 +602,133 @@ func assertErrorCode(t *testing.T, rec *httptest.ResponseRecorder, want string) 
 	}
 	if body.Error.Code != want {
 		t.Fatalf("code = %q, want %q (body %s)", body.Error.Code, want, rec.Body.String())
+	}
+}
+
+// TestRetrySyncJob_RequeuesAndMapsNotFound 钉住重试面（POST
+// /api/sync/jobs/{id}/retry）：成功回 200 + 最新作业，不存在回 404。
+func TestRetrySyncJob_RequeuesAndMapsNotFound(t *testing.T) {
+	store := newFakeSyncStore()
+	store.jobs["j1"] = syncjob.Job{ID: "j1", Status: syncjob.StatusFailed}
+	h := syncServer(store)
+
+	rec := doJSON(t, h, http.MethodPost, "/api/sync/jobs/j1/retry", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (body %s)", rec.Code, rec.Body.String())
+	}
+	if got := store.jobs["j1"].Status; got != syncjob.StatusPending {
+		t.Fatalf("status = %q, want pending (retry must requeue)", got)
+	}
+
+	rec = doJSON(t, h, http.MethodPost, "/api/sync/jobs/missing/retry", "")
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404 (body %s)", rec.Code, rec.Body.String())
+	}
+	assertErrorCode(t, rec, "job_not_found")
+}
+
+// TestDeleteSchedule_DeletesOr404 钉住 204 + 真删除，以及不存在时的 404。
+func TestDeleteSchedule_DeletesOr404(t *testing.T) {
+	store := newFakeSyncStore()
+	store.schedules[2] = syncjob.Schedule{ID: 2, Name: "daily"}
+	h := syncServer(store)
+
+	rec := doJSON(t, h, http.MethodDelete, "/api/sync/schedules/2", "")
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want 204 (body %s)", rec.Code, rec.Body.String())
+	}
+	if _, ok := store.schedules[2]; ok {
+		t.Fatal("schedule still present after DELETE")
+	}
+
+	rec = doJSON(t, h, http.MethodDelete, "/api/sync/schedules/9", "")
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404 (body %s)", rec.Code, rec.Body.String())
+	}
+	assertErrorCode(t, rec, "schedule_not_found")
+}
+
+// TestToggleSchedule_FlipsOrMapsError 钉住翻转读面：成功回新状态，store 报错 500。
+func TestToggleSchedule_FlipsOrMapsError(t *testing.T) {
+	store := newFakeSyncStore()
+	store.schedules[2] = syncjob.Schedule{ID: 2, Name: "daily", IsActive: false}
+	h := syncServer(store)
+
+	rec := doJSON(t, h, http.MethodPost, "/api/sync/schedules/2/toggle", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (body %s)", rec.Code, rec.Body.String())
+	}
+	if !store.schedules[2].IsActive {
+		t.Fatal("is_active not flipped")
+	}
+
+	store.toggleErr = errors.New("boom")
+	rec = doJSON(t, h, http.MethodPost, "/api/sync/schedules/2/toggle", "")
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500 (body %s)", rec.Code, rec.Body.String())
+	}
+}
+
+// TestSyncWriteHandlers_StoreErrorsAndBadBodies：写面失败必须分诊——
+// store 报错 500、请求体坏 400，不把内部故障伪装成 4xx。
+func TestSyncWriteHandlers_StoreErrorsAndBadBodies(t *testing.T) {
+	createBody := `{"job_type":"ohlcv_daily_qfq","params":{"symbols":["600519.SH"],"start_date":"2026-01-05","end_date":"2026-01-06"}}`
+	scheduleBody := `{"name":"daily","job_type":"ohlcv_daily_qfq","cron_expression":"0 18 * * *","is_active":true,"params":{"symbols":["600519.SH"]}}`
+
+	cases := []struct {
+		name   string
+		mutate func(*fakeSyncStore)
+		method string
+		path   string
+		body   string
+		want   int
+	}{
+		{"create job store error", func(s *fakeSyncStore) { s.createErr = errors.New("boom") },
+			http.MethodPost, "/api/sync/jobs", createBody, http.StatusInternalServerError},
+		{"create schedule store error", func(s *fakeSyncStore) { s.scheduleErr = errors.New("boom") },
+			http.MethodPost, "/api/sync/schedules", scheduleBody, http.StatusInternalServerError},
+		{"update schedule store error", func(s *fakeSyncStore) {
+			s.schedules[1] = syncjob.Schedule{ID: 1}
+			s.updateErr = errors.New("boom")
+		}, http.MethodPut, "/api/sync/schedules/1", scheduleBody, http.StatusInternalServerError},
+		{"run schedule enqueue error", func(s *fakeSyncStore) {
+			s.schedules[1] = syncjob.Schedule{ID: 1, JobType: "ohlcv_daily_qfq", Cron: "0 18 * * *",
+				Params: map[string]any{"symbols": []any{"600519.SH"}}}
+			s.runErr = errors.New("boom")
+		}, http.MethodPost, "/api/sync/schedules/1/run", "", http.StatusInternalServerError},
+		{"create schedule bad body", func(*fakeSyncStore) {},
+			http.MethodPost, "/api/sync/schedules", `{"name":`, http.StatusBadRequest},
+		{"update schedule bad body", func(s *fakeSyncStore) { s.schedules[1] = syncjob.Schedule{ID: 1} },
+			http.MethodPut, "/api/sync/schedules/1", `{"name":`, http.StatusBadRequest},
+		{"create job bad body", func(*fakeSyncStore) {},
+			http.MethodPost, "/api/sync/jobs", `{"job_type":`, http.StatusBadRequest},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newFakeSyncStore()
+			tc.mutate(store)
+			rec := doJSON(t, syncServer(store), tc.method, tc.path, tc.body)
+			if rec.Code != tc.want {
+				t.Fatalf("status = %d, want %d (body %s)", rec.Code, tc.want, rec.Body.String())
+			}
+		})
+	}
+}
+
+// TestListSyncJobs_RejectsOutOfRangePaging：分页越界是调用方错误（400），
+// 不静默截断；store 报错则是 500。
+func TestListSyncJobs_RejectsOutOfRangePaging(t *testing.T) {
+	for _, query := range []string{"?limit=0", "?limit=201", "?offset=-1"} {
+		rec := doJSON(t, syncServer(newFakeSyncStore()), http.MethodGet, "/api/sync/jobs"+query, "")
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s: status = %d, want 400 (body %s)", query, rec.Code, rec.Body.String())
+		}
+	}
+
+	store := newFakeSyncStore()
+	store.listErr = errors.New("boom")
+	rec := doJSON(t, syncServer(store), http.MethodGet, "/api/sync/jobs", "")
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500 (body %s)", rec.Code, rec.Body.String())
 	}
 }

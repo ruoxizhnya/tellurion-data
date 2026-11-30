@@ -40,6 +40,7 @@ type Server struct {
 	points     *assembly.Writer
 	legacy     serving.LegacyReader
 	evidence   EvidenceArchive
+	exports    serving.ExportStore
 	sync       syncjob.Store
 	runtime    SyncRuntime
 	authorizer Authorizer
@@ -104,6 +105,15 @@ func WithPoints(w *assembly.Writer) Option {
 	return func(s *Server) { s.points = w }
 }
 
+// WithExports 装配研究区对象存储（`GET /datasets/{hash}/export`）。
+//
+// nil = 宿主机没有对象存储 ⇒ **流式导出、服务端零落盘**（ADR-042 D6 最后一条）。
+// 装了就额外落一份不可变对象（同 `export_id` 同字节幂等、异字节 500），
+// 清理器（`ExportStore.Reap`）只作用于已接线存储。
+func WithExports(store serving.ExportStore) Option {
+	return func(s *Server) { s.exports = store }
+}
+
 // HasAggregator 报告取数 port 是否已接线（进程启动日志用；不影响路由）。
 func (s *Server) HasAggregator() bool { return s.agg != nil }
 
@@ -128,6 +138,9 @@ func (s *Server) routes() []routeSpec {
 		// 于通配段，"resolve" 不会被当成 hash。
 		{"GET /datasets/resolve", s.handleResolve},
 		{"GET /datasets/{hash}", s.handleSnapshot},
+		// 只读研究快照导出（DATA-V2-READONLY-SNAPSHOT-EXPORT，ADR-042）：
+		// 比 `{hash}` 多一段字面量，ServeMux 按更具体的模式匹配，不冲突。
+		{"GET /datasets/{hash}/export", s.handleSnapshotExport},
 		// 写面唯一的一条：已归一的点位投进来，闸门 + 幂等 + A 集门都在
 		// `internal/assembly` / `internal/store` 那一侧。
 		{"POST /ingest/points", s.handleIngestPoints},
@@ -411,6 +424,48 @@ func (s *Server) handleSnapshot(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(body)
 }
 
+// handleSnapshotExport 是只读研究快照导出（DATA-V2-READONLY-SNAPSHOT-EXPORT）。
+//
+// 一条链，缺一不可：
+//  1. 按 hash 取回已物化的数据集（`Snapshot` 自己会重算 hash 与内容指纹）；
+//  2. `serving.BuildExport` 逐行验 `visible_at <= as_of` 并产出确定性字节；
+//  3. 装了研究区对象存储就落一份不可变副本（同 id 同字节幂等、异字节 500）；
+//     没装就**只流式返回**，服务端零落盘（ADR-042 D6）。
+//
+// 导出物不是新的数据源：不写生产库 / 缓存、不注册为可交易资产（D2）。
+func (s *Server) handleSnapshotExport(w http.ResponseWriter, r *http.Request) {
+	if !s.dependencyReady(w) {
+		return
+	}
+	if s.agg == nil {
+		writeDependencyUnavailable(w)
+		return
+	}
+	dataset, err := s.agg.Snapshot(r.PathValue("hash"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	export, err := serving.BuildExport(dataset, r.URL.Query().Get("format"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if s.exports != nil {
+		if err := s.exports.Put(export.Package.ExportID, export.Bundle, time.Now().UTC()); err != nil {
+			writeError(w, err)
+			return
+		}
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	// 两个头是包的坐标与自证：`X-Export-Id` 是存储坐标（不是身份），
+	// `X-Export-SHA256` 是这次字节的指纹（同请求两次必须相等）。
+	w.Header().Set("X-Export-Id", export.Package.ExportID)
+	w.Header().Set("X-Export-SHA256", export.Digest)
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(export.Bundle)
+}
+
 // sentinelCodes 是哨兵 → HTTP 状态码与错误码的映射表（唯一真相 =
 // `internal/serving/errors.go` 头注释的分诊口径）。errors.Is 分诊，
 // 未登记的错误一律 500，绝不把未知失败伪装成 4xx。
@@ -429,6 +484,10 @@ var sentinelCodes = []struct {
 	{serving.ErrSnapshotNotFound, http.StatusNotFound, "snapshot_not_found"},
 	{serving.ErrEvidenceNotFound, http.StatusNotFound, "evidence_not_found"},
 	{serving.ErrSnapshotMismatch, http.StatusInternalServerError, "snapshot_mismatch"},
+	// 导出面（ADR-042 D6/D10）：两者都是**完整性**失败（快照被篡改 / 对象被改），
+	// 不是调用方参数错误，所以是 500 + 明确码，而不是 4xx。
+	{serving.ErrExportPITViolation, http.StatusInternalServerError, "export_pit_violation"},
+	{serving.ErrExportConflict, http.StatusInternalServerError, "export_conflict"},
 	// G4：PG 不可达是 503（可等待恢复），不是 500。哨兵来自 `internal/store`
 	// 的连接层分诊（`classifyDependency`），只包连接失败，不包 SQL 语义错误。
 	{store.ErrDependencyUnavailable, http.StatusServiceUnavailable, "dependency_unavailable"},
