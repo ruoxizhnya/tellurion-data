@@ -196,7 +196,22 @@ func (a *Aggregator) Resolve(ctx context.Context, req ResolveRequest) (ResolveRe
 	if err != nil {
 		return ResolveResult{}, err
 	}
-	return ResolveResult{Hash: dataset.Hash, Metadata: dataset.Metadata, PITEligible: resolution.PITEligible}, nil
+	// 统一身份由 `meta` 单一来源派生（`DatasetIdentity` 的 hash 与 `hash` 同源）；
+	// 未登记 data_version ⇒ 身份缺失，按既有裁决不携带身份、不改 resolve 结果。
+	identity, err := identityOrAbsent(meta, calendar, IdentitySampling{
+		Rows:    int64(len(bars)),
+		Symbols: len(grouped),
+		Digest:  digest,
+	})
+	if err != nil {
+		return ResolveResult{}, err
+	}
+	return ResolveResult{
+		Hash:        dataset.Hash,
+		Metadata:    dataset.Metadata,
+		PITEligible: resolution.PITEligible,
+		Identity:    identity,
+	}, nil
 }
 
 // Snapshot 按 hash 取回已物化的数据集（404 / 缓存串号 500 的判据在 Cache）。

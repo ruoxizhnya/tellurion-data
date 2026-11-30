@@ -1,0 +1,51 @@
+# E-V04-4 破坏验证日志（D-03 · `TestDatasetIdentity` / `TestDatasetIdentityTwoStates`）
+
+对象：`internal/serving/version.go`
+还原手段：改动前 `Copy-Item` 备份到临时目录，验证后整文件覆盖回来（逐字节还原，非手工回改）。
+两次还原后的 SHA256 都必须等于改动前那一份。
+
+## 第 1 轮：让身份 hash 忽略交易日轴
+
+改坏内容：`Identity()` 里把 `m.snapshotInput(calendar).Hash()` 改成 `m.snapshotInput(nil).Hash()`（hash 不再吃日历）。
+
+- SHA256（改动前）: 847F0159F66B43C737F2347DD0D4CCC78ADB8C236B273A91674180C439675B0A
+- SHA256（改坏后）: 77C9D3B69D60E1AB473F0C730F3372804801B8FCD20CD4F674F16C90B5891F85
+
+```text
+go test ./internal/serving -run TestDatasetIdentity -count=1
+Error: Not equal:
+  expected: "82c9ebecbf9040a5efec8bac0b78e87c2dc36119ed0cb068b3be20b8418f32a8"
+  actual  : "041f67585cc9b68f2ea7d2391c22c4ecbaaaaafba6b9c52de97930e74c9f72bf"
+Test: TestDatasetIdentity/同一_metadata_两次派生同_hash
+Messages: 身份 hash 只能来自 contracts 的唯一定义
+FAIL	tellurion-data/internal/serving
+exit code : 1
+```
+
+还原后：
+
+- SHA256（还原后）: 847F0159F66B43C737F2347DD0D4CCC78ADB8C236B273A91674180C439675B0A
+- 与改动前**逐字节一致**（同一 SHA256，`diff` 无差异）。
+- `go test ./internal/serving -run TestDatasetIdentity -count=1` → `ok tellurion-data/internal/serving`，exit code : 0
+
+## 第 2 轮：内容地址比较方向反转
+
+改坏内容：`SameSnapshotAs` 里把 `if id.LakeContentHash != other.LakeContentHash` 改成 `==`。
+
+- SHA256（改动前）: 847F0159F66B43C737F2347DD0D4CCC78ADB8C236B273A91674180C439675B0A
+- SHA256（改坏后）: A5CE5523B37D7300834DBBAD3307FB5BB7EDF88CD87CFB3743B36F5E2AA02AC6
+
+```text
+go test ./internal/serving -run TestDatasetIdentity -count=1
+--- FAIL: TestDatasetIdentityTwoStates (0.01s)
+    Error: Received unexpected error:
+      serving: dataset identity differs between states: lake content a07015fa861b149bf147efded67957a81b6edf869ac1e5340ca9ba2bac4315b0 ≠ a07015fa861b149bf147efded67957a81b6edf869ac1e5340ca9ba2bac4315b0
+FAIL	tellurion-data/internal/serving
+exit code : 1
+```
+
+还原后：
+
+- SHA256（还原后）: 847F0159F66B43C737F2347DD0D4CCC78ADB8C236B273A91674180C439675B0A
+- 与改动前**逐字节一致**。
+- `go test ./internal/serving -run TestDatasetIdentity -count=1` → `ok`，exit code : 0

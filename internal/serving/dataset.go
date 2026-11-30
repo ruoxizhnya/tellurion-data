@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -148,6 +149,32 @@ type ResolveResult struct {
 	Hash        string   `json:"dataset_hash"`
 	Metadata    Metadata `json:"metadata"`
 	PITEligible bool     `json:"pit_eligible"`
+	// Identity 是本次快照的统一身份（`I-V04.P4` + `I-V21.P1`）。
+	//
+	// 只在身份成立时出现：`data_version` 未登记 ⇒ 身份缺失
+	// （`ErrIdentityMissing`），resolve 仍按既有裁决回 200 + 空 `data_version`，
+	// 但**不携带**身份——那种快照禁止转正。
+	//
+	// 后续扩展点：D-06 的转正记录从这里取源快照 hash 与分量；D-08 会把它下沉到
+	// `Dataset`（`cacheEntry` 持有 calendar 与 bars，可免二次派生）。
+	Identity *DatasetIdentity `json:"identity,omitempty"`
+}
+
+// identityOrAbsent 由**已校验**的 metadata 派生身份，供装配层直接使用。
+//
+// 「身份缺失」（未登记 data_version）返回 nil + nil：那是既有裁决允许的
+// 「未登记」状态，不是失败；其余错误（回显漂移、日历不可用）照常上抛，
+// 不许在这里吞掉。
+func identityOrAbsent(meta Metadata, calendar []time.Time, sampling IdentitySampling) (*DatasetIdentity, error) {
+	identity, err := meta.Identity(calendar, sampling)
+	switch {
+	case err == nil:
+		return &identity, nil
+	case errors.Is(err, ErrIdentityMissing):
+		return nil, nil
+	default:
+		return nil, err
+	}
 }
 
 // Dataset 是按 hash 取回的数据集（run 前一次物化）。

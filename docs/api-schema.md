@@ -29,7 +29,7 @@ verified-by: 2026-11-30 `DATA-V2-DATASET-HASH-PARITY`（路线 B：resolve 回�
 
 | 方法 | 路径 | 用途 |
 |---|---|---|
-| GET | `/datasets/resolve?universe=&index_code=&from=&to=&freq=&adjustment=&as_of=` | 解析票池 + 窗口 + 频率 + 复权口径 + 可见时点 ⇒ `{dataset_hash, metadata, pit_eligible}`（`metadata` 回显六分量；`pit_eligible` = 票池能否按 `as_of` 可还原地重建：显式 `symbols` 为 `true`；指数/别名与 `/index/{code}/constituents` 同一判据 —— 该指数已有派生区间且 `as_of ∈ [history_from, today]`，否则 `false`，见 `db-schema.md` §9.6）。`metadata.data_version` 的形状与稳定性语义见 `dataflow.md` §2「数据版本」：`<freq>:<水位>+n=<全表行数>#c=<16hex 内容指纹>`。**身份对拍（DATA-V2-DATASET-HASH-PARITY，路线 B，2026-11-30）**：`metadata.adjustment_basis`（裸口径，如 `qfq`，不带锚点后缀）与 `metadata.calendar_hash`（由真正参与 hash 的交易日轴算出）就是 core 填进 `dataset_snapshot_hash` 的那两个分量，core 只搬运不重算；判据 `TestDatasetHashParity_ResolveEchoIsIdentityInput`。**未登记版本** ⇒ 200 + `metadata.data_version: ""`（不是 401/404/409）；401 只表达凭证问题（`code:"unauthenticated"`），见 §1.1 错误码闭合表 |
+| GET | `/datasets/resolve?universe=&index_code=&from=&to=&freq=&adjustment=&as_of=` | 解析票池 + 窗口 + 频率 + 复权口径 + 可见时点 ⇒ `{dataset_hash, metadata, pit_eligible, identity?}`（`metadata` 回显六分量；`pit_eligible` = 票池能否按 `as_of` 可还原地重建：显式 `symbols` 为 `true`；指数/别名与 `/index/{code}/constituents` 同一判据 —— 该指数已有派生区间且 `as_of ∈ [history_from, today]`，否则 `false`，见 `db-schema.md` §9.6）。`metadata.data_version` 的形状与稳定性语义见 `dataflow.md` §2「数据版本」：`<freq>:<水位>+n=<全表行数>#c=<16hex 内容指纹>`。**身份对拍（DATA-V2-DATASET-HASH-PARITY，路线 B，2026-11-30）**：`metadata.adjustment_basis`（裸口径，如 `qfq`，不带锚点后缀）与 `metadata.calendar_hash`（由真正参与 hash 的交易日轴算出）就是 core 填进 `dataset_snapshot_hash` 的那两个分量，core 只搬运不重算；判据 `TestDatasetHashParity_ResolveEchoIsIdentityInput`。**未登记版本** ⇒ 200 + `metadata.data_version: ""`（不是 401/404/409）；401 只表达凭证问题（`code:"unauthenticated"`），见 §1.1 错误码闭合表 |
 | GET | `/datasets/{hash}` | 按 hash 取数据（同一 hash 两次结果必须**字节一致**） |
 | GET | `/datasets/{hash}/export[?format=json]` | **只读研究快照导出**（2026-11-30，ADR-042 D1/D6/D7/D10）：按 hash 取回已物化数据集 ⇒ 逐行验 `visible_at <= as_of` ⇒ 回**确定性 JSON 包**（`{export_id, dataset_hash, format, as_of, data_version_registered, metadata, bars}`，每行带 `visible_at`），响应头 `X-Export-Id`（存储坐标，由 hash+as_of+格式派生）与 `X-Export-SHA256`（包字节指纹，同请求两次必须相等）。未来行 / 缺 `visible_at` ⇒ 500 `export_pit_violation`（不静默丢弃）；同 `export_id` 异字节 ⇒ 500 `export_conflict`（不覆盖）；`format` 未知 ⇒ 400 `invalid_parameter`。未装对象存储时**流式返回、服务端零落盘**；装了则额外落一份不可变副本（未被引用 7 天回收，被引用随引用 run）。语义见 `dataflow.md` §2「只读研究快照导出」 |
 | POST | `/ingest/points` | **写面**：投送一批**已归一**的点位（`{data_type, points[]}`）⇒ 闸门 + 去重 + A 集门 + 内容比对落库；返回 `{data_type, received, persisted, skipped}` |
@@ -175,7 +175,7 @@ hash，但**缺版本是可降级的未登记**，不是失败——resolve 回 
 
 **分页（统一策略：整段返回 + 声明上界，本轮不引 cursor）**：本仓集合类读端点只有 `GET /api/evidence`，
 它以 `limit` / `offset` 分页：`limit` 缺省 20、上限 100，`offset` 必须 ≥ 0；越界一律 400，不静默截断。
-`/datasets/resolve` 与 `/datasets/{hash}` 各自只返回**一个**数据集（`{dataset_hash, metadata, pit_eligible}` / 一个
+`/datasets/resolve` 与 `/datasets/{hash}` 各自只返回**一个**数据集（`{dataset_hash, metadata, pit_eligible, identity?}` / 一个
 `Dataset`），不存在「翻页」。声明上界：`POST /ingest/points` ≤ 10000 点 / ≤ 8 MiB（超限 413）；
 `POST /api/ingest/raw` ≤ 8 MiB（超限按解码失败 400 `invalid_parameter`，不写半条）。
 将来新增任何列表端点，必须**要么**给 `limit` / `cursor`，**要么**在本文写明整段返回的条数上界与超限行为；
@@ -273,6 +273,7 @@ httpapi: route="GET /datasets/resolve" status=200 dur_ms=3.412318
 - 本仓**不许自行实现 hash**：调 `contracts` 的 `DatasetSnapshotInput{...}.Hash()`。
 - 同一 hash 的读请求可任意重试（无副作用）；返回内容重算 hash 不符 ⇒ `ErrSnapshotMismatch`。
 - **`as_of` 不是身份**（2026-11-30，`DATA-V2-SNAPSHOT-ASOF-NOT-IDENTITY`）：它只决定 PIT 可见上界，不参与 `dataset_snapshot_hash`，也**不参与**缓存同 hash 的等值比较——同一请求换 `as_of`、内容未变 ⇒ 两次都 200 且 hash 不变（快照 `metadata.as_of` 记录**首次物化**的求值坐标，可追溯）；内容变了 `data_version` 会变、hash 会变，同样不是 500。真正的 500 只剩「同 hash 不同内容 / 不同身份分量」这种缓存串号。
+- **`identity` 是统一身份的附加字段**（2026-12-01，`I-V04.P4` + `I-V21.P1`，`serving.DatasetIdentity`）：`/datasets/resolve` 在身份成立时多回一个 `identity`（`dataset_snapshot_hash` + 六分量 + `data_version` + 采样口径），既有键语义不变。**未登记 `data_version` 时缺省**（身份缺失，`ErrIdentityMissing`，禁止据此转正）；其 `lake_content_hash` 只在湖侧（D-01）核对过可比性之后才出现，缺失即「两态不可比」，不是「一致」。详见 §3 上文「两态同 hash」口径与 `reports/v2/E-V04-4/report.md`。
 - 写入幂等靠 `sync_jobs` / `sync_schedules` 的任务状态 + 数据点主键（目标迁 `ingest`，见 `db-schema.md` §1.5）。
 - **`POST /ingest/points` 是内容比对幂等，不是「请求体 hash 幂等」**（H4 ②）：同批次重放 ⇒ 每行走 `ON CONFLICT DO NOTHING` + 全列内容比对 ⇒ no-op 且计入 `persisted`（`persisted` = 「请求点已就位」，不是新增行数）。因此**不需要** `Idempotency-Key`：判定按行做，不按键做，重放与首次的落库结果逐字节一致。三条推论要如实读：
   1. `ingest_time` **不参与比对**（每次重放都不同，比它必然假冲突）——这是有意的排除，代价是「仅入库时刻变化」不算内容变化；
