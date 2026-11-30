@@ -1,14 +1,85 @@
-# E-V04-1 · mmap 阈值可行性探针（ADR-051 §4.D4 的 B/op 判据）
+# E-V04-1 · mmap 阈值判据产物（ADR-051 §4.D4）
+
+本文件分两节，**判据只认 §1**：
+
+- **§1 正式基准**：`internal/lake` 包内，真实行情数据、真实落湖文件（D-01 交付）；
+- **§2 库级探针**：W1-03 的仓外临时 module 旁证，已被 §1 取代，保留供追溯「当时为何判断可行」。
+
+## 1. 正式基准：`internal/lake` 包内，真实数据
+
+- 采集日期：2026-12-01；仓 `tellurion-data`（`main`），被测包 `internal/lake`。
+- 数据：`internal/lake/testdata/ohlcv_qfq_20260924_20261113.csv.gz`，从部署库
+  `market.ohlcv_daily_qfq` 真实导出：2026-09-24 ~ 2026-11-13 共 31 个交易日、172,581 行；
+  gz sha256 = `8843889D5EFDC16E5270D9D02A5557D92F6DEA249A8D576A1E501AD5152C32DC`。
+- 落湖文件：`market.ohlcv_daily_qfq/2026-09-24_2026-11-13/1bf04b90…dd421931.parquet`，
+  **5,543,820 字节**，snappy，文件 sha256 = `01f81e9c3f88f7a1a6aeefb488e6b2539d19933fb3eaa49b192d0122bf545e81`。
+- 环境：`go version go1.26.11 windows/amd64`，CPU `AMD Ryzen 7 7840HS`，parquet-go `v0.33.0`。
+- 命令：`go test ./internal/lake -run '^$' -bench . -benchmem -count=3`
+
+### 1.1 判据（ADR-051 §4.D4）
+
+`mmap 读 B/op < 堆读 B/op × 50%`。语义与 ADR 一致：两条路径都做「`OpenFile` → 读 footer/metadata
+→ 数 row group」；mmap 侧文件字节来自 `MapViewOfFile` 视图，堆读侧来自 `os.ReadFile` + `bytes.Reader`。
+行解码（`BenchmarkHeapScan` / `BenchmarkMmapScan`）**不计入**该主张（ADR-051 §4.D3），单列见 §1.3。
+
+| 路径 | B/op（三次） | ns/op（三次） | 相对堆读 B/op |
+|---|---|---|---|
+| `BenchmarkHeapRead` | 5,577,481 / 5,577,921 / 5,577,977 | 1,248,020 / 1,267,095 / 1,418,092 | 100% |
+| `BenchmarkMmapRead` | 27,244 / 27,214 / 27,211 | 102,719 / 103,509 / 106,036 | **0.488% ~ 0.489%** |
+
+结论：**阈值达成**（≈0.49% ≪ 50%），ADR-051 的 mmap 零拷贝主张在本仓正式基准下**未被证伪**，
+按 mmap 路径交付。堆读 B/op ≈ 文件大小（5.54 MB + footer 约 22 KB），mmap 读只剩 footer/metadata
+与 reader 结构的分配；`ns/op` 差 12~14 倍来自「整文件复制进堆」这一次性成本。
+
+### 1.2 原始输出（`-count=3`）
+
+```text
+goos: windows
+goarch: amd64
+pkg: tellurion-data/internal/lake
+cpu: AMD Ryzen 7 7840HS w/ Radeon 780M Graphics     
+BenchmarkHeapRead-16    	    1190	   1248020 ns/op	4442.09 MB/s	 5577481 B/op	     127 allocs/op
+BenchmarkHeapRead-16    	    1053	   1267095 ns/op	4375.22 MB/s	 5577921 B/op	     127 allocs/op
+BenchmarkHeapRead-16    	     856	   1418092 ns/op	3909.35 MB/s	 5577977 B/op	     127 allocs/op
+BenchmarkMmapRead-16    	   12754	    102719 ns/op	53970.89 MB/s	   27244 B/op	     124 allocs/op
+BenchmarkMmapRead-16    	   10000	    103509 ns/op	53558.67 MB/s	   27214 B/op	     124 allocs/op
+BenchmarkMmapRead-16    	   10000	    106036 ns/op	52282.55 MB/s	   27211 B/op	     124 allocs/op
+BenchmarkHeapScan-16    	      10	 111121970 ns/op	166184486 B/op	 1208914 allocs/op
+BenchmarkHeapScan-16    	      10	 108085570 ns/op	166362292 B/op	 1208921 allocs/op
+BenchmarkHeapScan-16    	      10	 104954430 ns/op	166079771 B/op	 1208911 allocs/op
+BenchmarkMmapScan-16    	       9	 113102689 ns/op	160786207 B/op	 1208922 allocs/op
+BenchmarkMmapScan-16    	      10	 110056120 ns/op	160785813 B/op	 1208917 allocs/op
+BenchmarkMmapScan-16    	      10	 111977670 ns/op	161055669 B/op	 1208928 allocs/op
+PASS
+ok  	tellurion-data/internal/lake	36.121s
+```
+
+### 1.3 单列：全量解码（不计入零拷贝主张）
+
+| 路径 | ns/op（三次） | B/op（三次） |
+|---|---|---|
+| `BenchmarkHeapScan` | 111,121,970 / 108,085,570 / 104,954,430 | 166,184,486 / 166,362,292 / 166,079,771 |
+| `BenchmarkMmapScan` | 113,102,689 / 110,056,120 / 111,977,670 | 160,786,207 / 160,785,813 / 161,055,669 |
+
+两条扫描路径的 B/op 只差 ≈3%，ns/op 同量级：把 172,581 行 × 10 列解码成 Go 值的分配与耗时
+盖过了文件字节的差别。这正是 ADR-051 §4.D3 把「零拷贝」限定在**文件字节**上的原因——
+不拿扫描数字冒充零拷贝。
+
+---
+
+## 2. 附：W1-03 库级探针（临时 module，旁证）
+
+> 以下内容来自 W1-03 在仓外临时 module 上做的可行性探针（合成 4 列 200,000 行）。
+> 它**不再作为 E-V04-1 的判据**：不在任何仓内、数据是合成的，无法替代 §1。
+> 保留原文是为了审计「当时为何判断 mmap 可行」。
 
 - 采集日期：2026-12-01
-- 性质：**库级可行性探针**（临时 module `probe`，不在任何仓内）。它回答的是「parquet-go v0.33.0 上，
-  mmap 读路径的 `B/op` 是否真能低于堆读的 50%」；`internal/lake` 内的正式 `BenchmarkMmapRead`
-  仍由 D-01 落盘（同一判据、同一数据集语义）。
+- 性质：**库级可行性探针**（临时 module `probe`，不在任何仓内）。
 - 环境：`go version go1.26.11 windows/amd64`；`goos windows` / `goarch amd64`；CPU `AMD Ryzen 7 7840HS`。
 - 依赖（与 data 仓逐字节同版）：`github.com/parquet-go/parquet-go v0.33.0`、`golang.org/x/sys v0.48.0`。
 - 数据集：`200,000` 行 × 4 列（`symbol` / `ts` / `price` / `volume`），落盘 **6,212,036 字节**。
 
-## 1. 结论（先说数）
+### 2.1 探针结论
 
 | 路径 | B/op（三次） | 相对堆读 |
 |---|---|---|
@@ -22,7 +93,7 @@
 因为整份文件被 `os.ReadFile` 复制进 Go 堆；mmap 读只剩 footer/metadata 与 reader 结构的分配。
 这正对应 ADR-051 §4.D3 的措辞——**零拷贝覆盖的是"文件字节"，不是解码后的列值**。
 
-## 2. 原始输出
+### 2.2 探针原始输出
 
 ```text
 goos: windows
@@ -48,9 +119,9 @@ go test -run '^$' -bench . -benchmem -benchtime=100x -count=3 -vet=off
 `-vet=off` 的原因：探针用 `MapViewOfFile` 返回的 `uintptr` 转 `unsafe.Pointer` 建视图，这是 mmap 的
 惯用写法，但触发 `vet` 的 `unsafeptr` 提示。探针代码不入仓，`vet` 报警不影响被测语义。
 
-## 3. 探针源码（两文件，原样留存以便复跑）
+### 2.3 探针源码（两文件，原样留存以便复跑）
 
-### 3.1 `probe.go`
+### 2.3.1 `probe.go`
 
 ```go
 // ADR-051 mmap 阈值可行性探针（不属于任何仓；只验证 parquet-go v0.33.0 上
@@ -196,7 +267,7 @@ func readWork(tb testing.TB, r io.ReaderAt, size int64) {
 }
 ```
 
-### 3.2 `bench_test.go`
+### 2.3.2 `bench_test.go`
 
 ```go
 package probe
@@ -239,7 +310,7 @@ func BenchmarkMmapRead(b *testing.B) {
 }
 ```
 
-### 3.3 `go.mod`
+### 2.3.3 `go.mod`
 
 ```text
 module probe
@@ -252,11 +323,11 @@ require (
 )
 ```
 
-## 4. 这份探针**不能**冒充的东西
+### 2.4 探针**不能**冒充的东西（及其后续归属）
 
-| 项 | 状态 | 归属 |
+| 项 | 探针期的状态 | D-01 落点 |
 |---|---|---|
-| `internal/lake` 里的正式 `BenchmarkMmapRead` / `TestMmapEquivalence`（mmap 读数与堆读数逐字节一致） | **未覆盖** | D-01（`I-V04.P1`），判据 ADR-051 §4.D4 |
-| 真实行情数据（列基数、字符串长度、字典页命中率与探针合成的均匀数据不同） | **未覆盖**：本探针只证明"库层 B/op 量级成立"，不证明在真实数据上仍 <50% | D-01 用真实快照复跑 |
-| Linux/macOS 的 mmap 路径（`unix.Mmap`） | **未覆盖**：探针仅 Windows | D-01 的 `reader_mmap.go` 需跨平台 |
-| 每行解码（`parquet.Reader` 读值）的分配 | **不计入**：两条路径都要解码，按 ADR-051 §4.D3 不属于零拷贝主张 | D-01 如另测，须单列 |
+| `internal/lake` 里的正式 `BenchmarkMmapRead` / `TestMmapEquivalence`（mmap 读数与堆读数逐字节一致） | 探针期未覆盖 | **已交付**：§1 正式基准 + `TestMmapEquivalence`（5000 行真实数据逐字段位级比对） |
+| 真实行情数据（列基数、字符串长度、字典页命中率与探针合成的均匀数据不同） | 探针期未覆盖 | **已交付**：§1 用 31 个交易日、172,581 行真实切片，比值 0.49% |
+| Linux/macOS 的 mmap 路径（`unix.Mmap`） | 探针期仅 Windows | **已实现未实测**：`mmap_unix.go`（`syscall.Mmap`）随包交付，本机无 unix 环境，未跑证据（见 `report.md` §5） |
+| 每行解码（`parquet.Reader` 读值）的分配 | 不计入零拷贝主张（ADR-051 §4.D3） | **已单列**：§1.3 `BenchmarkHeapScan` / `BenchmarkMmapScan` |

@@ -1,0 +1,123 @@
+{
+  "evidence_id": "E-V04-1",
+  "task": "DATA-V2-W1-LAKE-PARQUET",
+  "design_id": "I-V04.P1",
+  "generated_at": "2026-12-01",
+  "repo": "tellurion-data",
+  "branch": "main",
+  "environment": {
+    "go_version": "go1.26.11",
+    "goos": "windows",
+    "goarch": "amd64",
+    "cpu": "AMD Ryzen 7 7840HS w/ Radeon 780M Graphics",
+    "parquet_go": "github.com/parquet-go/parquet-go v0.33.0",
+    "adr": "tellurion-docs:docs/adr/adr-051-parquet-lake-vendor.md"
+  },
+  "dataset": {
+    "fixture": "internal/lake/testdata/ohlcv_qfq_20260924_20261113.csv.gz",
+    "fixture_sha256": "8843889d5efdc16e5270d9d02a5557d92f6dea249a8d576a1e501ad5152c32dc",
+    "fixture_bytes_gz": 4272532,
+    "source": "market.ohlcv_daily_qfq in tellurion-next-pg-1 (127.0.0.1:15432/tellurion)",
+    "export_sql_window": "trade_date between 2026-09-24 and 2026-11-13",
+    "rows": 172581,
+    "trading_days": 31,
+    "partition": {
+      "dataset": "market.ohlcv_daily_qfq",
+      "from": "2026-09-24",
+      "to": "2026-11-13"
+    }
+  },
+  "lake_file": {
+    "relative_path": "market.ohlcv_daily_qfq/2026-09-24_2026-11-13/1bf04b90b6fd9201a517679bba9c7b63d2d0c5eea72c7c00bebc22dbdd421931.parquet",
+    "bytes": 5543820,
+    "sha256": "01f81e9c3f88f7a1a6aeefb488e6b2539d19933fb3eaa49b192d0122bf545e81",
+    "compression": "snappy",
+    "content_hash": "1bf04b90b6fd9201a517679bba9c7b63d2d0c5eea72c7c00bebc22dbdd421931"
+  },
+  "roundtrip": {
+    "command": "go test ./internal/lake -run TestParquetRoundTrip -v -count=1",
+    "subset_rows": 5000,
+    "subset_data_bytes": 180899,
+    "subset_content_hash": "0bf1f4ea35137520b42ecb8b38a984201c4a6288234b319047763972b69ce52c",
+    "manifest_rows_equal_parquet_rows": true,
+    "write_read_write_hash_equal": true,
+    "read_back_rows_bit_identical": true
+  },
+  "timing_observed_once": {
+    "note": "单次观测（非基准）；含内容 hash 复算（172,581 行 canonical JSON marshal），不是纯解码耗时",
+    "full_write_ms": 168.2455,
+    "full_heap_read_ms": 223.3124,
+    "full_mmap_read_ms": 200.2779,
+    "subset_5000_heap_read_ms": 6.5451,
+    "subset_5000_mmap_read_ms": 6.5089
+  },
+  "benchmark": {
+    "command": "go test ./internal/lake -run '^$' -bench . -benchmem -count=3",
+    "judgement": "mmap B/op < heap B/op * 50% (ADR-051 D4)",
+    "heap_read": {
+      "B_per_op": [5577481, 5577921, 5577977],
+      "ns_per_op": [1248020, 1267095, 1418092],
+      "allocs_per_op": 127
+    },
+    "mmap_read": {
+      "B_per_op": [27244, 27214, 27211],
+      "ns_per_op": [102719, 103509, 106036],
+      "allocs_per_op": 124
+    },
+    "ratio_mmap_over_heap_B_per_op": 0.004888,
+    "threshold_ratio": 0.5,
+    "verdict": "pass",
+    "scan_decode_excluded_from_claim": {
+      "heap_scan": {
+        "B_per_op": [166184486, 166362292, 166079771],
+        "ns_per_op": [111121970, 108085570, 104954430],
+        "allocs_per_op": [1208914, 1208921, 1208911]
+      },
+      "mmap_scan": {
+        "B_per_op": [160786207, 160785813, 161055669],
+        "ns_per_op": [113102689, 110056120, 111977670],
+        "allocs_per_op": [1208922, 1208917, 1208928]
+      },
+      "note": "全量解码（172,581 行 x 10 列）不计入零拷贝主张（ADR-051 D3）"
+    }
+  },
+  "mutation": {
+    "log": "reports/v2/E-V04-1/mutation.log",
+    "rounds": [
+      {
+        "round": 1,
+        "target": "internal/lake/reader.go",
+        "mutation": "hash 比较 `!=` 取反为 `==`",
+        "test": "TestParquetRoundTrip",
+        "baseline_sha256": "bdf47759823e0c23b936628e01e7cd7a33a635ee041f665d9583bc12d1e94c5c",
+        "mutated_sha256": "1504d86df1f6ba9a78dc712311ac8e08a5cb501d54f0f334567005edd6696f9f",
+        "red_exit_code": 1,
+        "restored_sha256": "bdf47759823e0c23b936628e01e7cd7a33a635ee041f665d9583bc12d1e94c5c",
+        "green_exit_code": 0
+      },
+      {
+        "round": 2,
+        "target": "internal/lake/reader_mmap.go",
+        "mutation": "mmap 视图解码长度减 1",
+        "test": "TestMmapEquivalence",
+        "baseline_sha256": "d48e72b2d20c889a4e68e6c4cf5cee79f6c9a8a757a13a4ae2237c74be94c0b7",
+        "mutated_sha256": "5f95e763455614019c7b984ab79c097ab9420ba72568508998fff76fb900b0f9",
+        "red_exit_code": 1,
+        "restored_sha256": "d48e72b2d20c889a4e68e6c4cf5cee79f6c9a8a757a13a4ae2237c74be94c0b7",
+        "green_exit_code": 0
+      }
+    ]
+  },
+  "verification": {
+    "go_build_all_exit_code": 0,
+    "go_vet_all_exit_code": 0,
+    "go_test_all_exit_code": 0,
+    "lake_package_coverage_percent": 83.2,
+    "repoguard_TestV2Evidence": "pass"
+  },
+  "uncovered": [
+    "unix mmap 路径（mmap_unix.go）已实现但本机无 unix 环境，未跑证据",
+    "Windows 上 -race 未执行（本机 cgo 未启用）；-race 会覆盖 unix 的 syscall.Mmap 路径，CI 在 ubuntu 上跑",
+    "生命周期（保留/压缩/归档）归 D-05；服务面 Parquet 导出归 D-04"
+  ]
+}

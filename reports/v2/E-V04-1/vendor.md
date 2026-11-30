@@ -60,7 +60,7 @@
 
 ## 3. tidier 锚点（ADR-051 §4.D5）
 
-`go mod tidy` 会删掉"没有任何包 import"的 require，而 `internal/lake` 由 D-01 才落地。为使钉版在 D-01 开工前稳定存在，本仓新增 `tools/deps.go`：
+`go mod tidy` 会删掉"没有任何包 import"的 require，而 `internal/lake` 由 D-01 才落地。为使钉版在 D-01 开工前稳定存在，本仓曾新增 `tools/deps.go`：
 
 ```go
 //go:build tools
@@ -71,7 +71,8 @@ import _ "github.com/parquet-go/parquet-go"
 ```
 
 - 该文件不参与编译产物（`go build ./...` 不含它），`go mod tidy` 会因它保留 require（实测见 `mutation.log` 第二轮）。
-- D-01 让 `internal/lake` 真正 import 之后即可删除该锚点，删除不属于决策变更（ADR-051 §4.D5）。
+- **D-01 已落地（2026-12-01）**：`internal/lake` 真正 import `github.com/parquet-go/parquet-go` 后，
+  该锚点已按 ADR-051 §4.D5 的授权删除（"删除不属于决策变更"）；`go.mod` / `go.sum` 未动。
 
 ## 4. 一致性断言（ADR-051 ↔ `go.mod`，逐字节）
 
@@ -114,10 +115,14 @@ exit 0
 
 同目录 `mutation.log` 覆盖的是本条的另一条可证伪判据（ADR-051 ↔ `go.mod` 版本一致性）。
 
+> **2026-12-01 补记**：D-01 已交付 `internal/lake` 包内正式基准（真实数据 172,581 行、真实落湖文件
+> 5,543,820 字节），mmap B/op ≈0.49% ≪ 50%，判据达成。正式数字见 `bench-mmap.txt` §1 与 `report.md` §4；
+> 本节探针降为旁证。
+
 ## 6. 本条未覆盖的部分（不得写成通过）
 
 | 项 | 状态 | 归属 |
 |---|---|---|
-| `internal/lake` 内的正式 `BenchmarkMmapRead` / `BenchmarkHeapRead`（同判据、真实数据、跨平台 mmap） | **未覆盖**：`internal/lake` 尚不存在，无被测代码；本节数字来自仓外探针，不能替代它 | D-01（`I-V04.P1`），判据 ADR-051 §4.D4 |
-| `TestParquetRoundTrip` / `TestMmapEquivalence`（mmap 与堆读逐字节一致） | **未覆盖**：同上 | D-01 |
+| `internal/lake` 内的正式 `BenchmarkMmapRead` / `BenchmarkHeapRead`（同判据、真实数据、跨平台 mmap） | **已交付**（D-01）：`bench-mmap.txt` §1；unix 腿已实现未实测 | D-01 已收口；unix 实测待有 unix 环境 |
+| `TestParquetRoundTrip` / `TestMmapEquivalence`（mmap 与堆读逐字节一致） | **已交付**（D-01）：实跑输出见 `report.md` §2 | D-01 已收口 |
 | `TestExportParquet`（Parquet 导出） | **未覆盖**：`internal/serving` 未改 | D-04（`I-V04.P5`） |

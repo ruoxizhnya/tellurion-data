@@ -49,3 +49,67 @@
 且两轮的还原前后 sha256 各两处（go.mod / go.sum / deps.go 共 3 个文件、6 个哈希）全部逐字节一致。
 本日志不覆盖 mmap 阈值（`BenchmarkMmapRead` 的 B/op < 堆读 50%），那条由 D-01 落地时另出
 `bench-mmap.txt`，判据见 ADR-051 §4.D4 —— 未产出即不得声称通过。
+（2026-12-01 补记：D-01 已产出正式基准与两条用例的破坏验证，见本文件下半部分与 `bench-mmap.txt` §1。）
+
+---
+
+# E-V04-1 · D-01 破坏验证留痕（`internal/lake` 的往返 hash 与 mmap 等价）
+
+#
+# 执行日期：2026-12-01
+# 工作目录：C:\Users\ruoxi\Workspace\tellurion-data
+# 被测用例：TestParquetRoundTrip（判据：写→读→写 hash 稳定）、TestMmapEquivalence（判据：mmap 读与堆读逐字段相等）
+# 判据来源：v2-0-implementation-design.md E-V04-1；ADR-051 §4.D3/D4
+
+## 1. 基线（未破坏）
+
+    go test ./internal/lake -run TestParquetRoundTrip -v -count=1
+    --- PASS: TestParquetRoundTrip
+    exit code : 0
+    internal/lake/reader.go    sha256 = BDF47759823E0C23B936628E01E7CD7A33A635EE041F665D9583BC12D1E94C5C
+    internal/lake/reader_mmap.go sha256 = D48E72B2D20C889A4E68E6C4CF5CEE79F6C9A8A757A13A4AE2237C74BE94C0B7
+
+## 2. 第一轮改坏：把 `reader.go` 的 hash 比较 `!=` 取反成 `==`
+
+    if hash != manifest.ContentHash → if hash == manifest.ContentHash
+    go test ./internal/lake -run TestParquetRoundTrip -v -count=1
+    --- FAIL: TestParquetRoundTrip（lake: 内容 hash 不一致：同一 hash 被当成不等）
+    FAIL
+    exit code : 1                ← 非零退出码 = 改坏后必须红
+    判定：FAIL（断言按预期命中，往返 hash 这条判据不是摆设）
+    改坏后 reader.go sha256 = 1504D86DF1F6BA9A78DC712311AC8E08A5CB501D54F0F334567005EDD6696F9F
+
+## 3. 第一轮还原：把基线副本逐字节拷回 reader.go
+
+    internal/lake/reader.go sha256 = BDF47759823E0C23B936628E01E7CD7A33A635EE041F665D9583BC12D1E94C5C
+    与第 1 节基线 sha256 完全一致 —— 逐字节还原，未做任何「等价改写」
+    --- PASS: TestParquetRoundTrip
+    exit code : 0                ← 复绿
+
+## 4. 第二轮改坏：把 `reader_mmap.go` 的 mmap 解码长度减 1（视图少一字节）
+
+    decodeRows(bytes.NewReader(view), int64(len(view))) → int64(len(view))-1
+    go test ./internal/lake -run TestMmapEquivalence -v -count=1
+    --- FAIL: TestMmapEquivalence（lake: 打开 Parquet 失败: invalid magic footer）
+    FAIL
+    exit code : 1                ← 非零退出码
+    判定：FAIL（证明 TestMmapEquivalence 真的走 mmap 视图，不是绕道堆读空跑）
+    改坏后 reader_mmap.go sha256 = 5F95E763455614019C7B984AB79C097AB9420BA72568508998FFF76FB900B0F9
+
+## 5. 第二轮还原：拷回基线副本
+
+    internal/lake/reader_mmap.go sha256 = D48E72B2D20C889A4E68E6C4CF5CEE79F6C9A8A757A13A4AE2237C74BE94C0B7
+    与第 1 节基线 sha256 完全一致 —— 逐字节还原
+    --- PASS: TestMmapEquivalence
+    exit code : 0                ← 复绿
+    go build ./...  exit code : 0
+    go vet ./...    exit code : 0
+    go test ./... -count=1 exit code : 0
+
+## 6. 结论
+
+两轮都满足「改坏应红、逐字节还原后应绿」：hash 比较取反让 TestParquetRoundTrip 变红，
+mmap 视图短一字节让 TestMmapEquivalence 变红；两轮共 4 处 sha256（reader.go 与
+reader_mmap.go 各两处）还原后与基线逐字节一致。本日志不覆盖脚手架层
+（`TestSchemaMismatch` 只断言「拒绝写且不落文件」，未做改坏轮），也不替代
+`bench-mmap.txt` 的阈值证据。

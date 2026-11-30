@@ -26,10 +26,12 @@
 
 - `E-V23-3` — W0 双时点落 schema（`TestVisibleAt` 破坏验证留痕），产物为单测本身
 - `E-V30-3` — W0 读面 PIT 闸门（`TestPITGate` 破坏验证留痕），产物为单测本身
-- `E-V04-1` — W1-03 列式依赖钉版（`vendor.md` = 版本/go.sum/依赖面实测 + ADR-051↔go.mod 一致性断言，
-  `mutation.log` = 两轮改坏应红/逐字节还原复绿，`bench-mmap.txt` = 库级 mmap 阈值探针：B/op ≈0.2% ≪ 50%）；
-  `internal/lake` 里的正式 `BenchmarkMmapRead`、`TestParquetRoundTrip`、`TestMmapEquivalence` 待 D-01 落地，
-  届时在同一目录补产物
+- `E-V04-1` — 研发湖 Parquet 往返 + mmap 零拷贝（D-01 / `I-V04.P1` 已交付）：
+  `report.md` = 三条判据（`TestParquetRoundTrip` / `TestSchemaMismatch` / `TestMmapEquivalence`）的实跑与口径，
+  `metrics.json` = 真实数据（172,581 行）、落湖文件（5,543,820 字节）与 bench 数字，
+  `bench-mmap.txt` §1 = `internal/lake` 包内正式基准（mmap B/op ≈0.49% ≪ 50%，判据达成；§2 是 W1-03 仓外探针旁证），
+  `mutation.log` 下半部分 = D-01 两轮改坏应红/逐字节还原复绿；
+  `vendor.md` = W1-03 列式依赖钉版与 ADR-051↔go.mod 一致性断言（锚点 `tools/deps.go` 已随本单删除）
 
 > 备注：以上两项是 W0 已入库的单测类证据（`mutation.log` 已随 `4701bdf` 入库），
 > 不属于 W1 的 `[R]/[Q]` 登记范围，但目录真实存在，故显式登记以免被 R-D 判为「有目录没登记」。
