@@ -40,3 +40,36 @@ command           : go test ./internal/repoguard -run TestV2Evidence -count=1 -v
   sha256 (restore): 91CADD296654F69E925280169B2EDCCC5BBF911B300F7AE3E53AB27211D287D3
   byte-identical  : True
   exit code       : 0   (expected 0)
+
+=== W1-00 门禁自检 / mutation #2（裁决后收口复核：空目录 / 清空 report / 删 COVERAGE 行） ===
+time (local)      : 2026-12-01
+command           : go test ./internal/repoguard -run TestV2Evidence -count=1 -v
+基线 sha256       : 262C6285867EC9396F512500F9D1754D3294C67A378139D98DA1FAC8F35C1DD8  UNCOVERED.md
+                    EBE8D66B8748B1CBB52934AC1110DB4CDC60796D9B10C44523B8D82BCB030DFC  mutation.log
+                    91CADD296654F69E925280169B2EDCCC5BBF911B300F7AE3E53AB27211D287D3  COVERAGE.md
+
+--- 破坏 ① 空目录：E-V05-1 目录内文件全部移走、目录保留（目录内条目数 = 0） ---
+  exit code       : 1   (expected non-zero)
+  failing rule    : R-B —— 缺失的 E-ID 列表：E-V05-1（缺产物：无 *.md/*.csv/metrics.json 产物）、
+                    E-V05-1（mutation.log 缺失或为空）
+  restore         : 从备份移回全部文件
+  sha256 (restore): 262C6285867EC9396F512500F9D1754D3294C67A378139D98DA1FAC8F35C1DD8  UNCOVERED.md
+                    EBE8D66B8748B1CBB52934AC1110DB4CDC60796D9B10C44523B8D82BCB030DFC  mutation.log
+  byte-identical  : True
+  exit code       : 0   (expected 0)
+
+--- 破坏 ② 清空 report：UNCOVERED.md 置为 0 字节 ---
+  exit code       : 1   (expected non-zero)
+  failing rule    : R-B —— 缺失的 E-ID 列表：E-V05-1（缺产物：UNCOVERED.md 内未出现 E-V05-1 字样）
+  restore         : 从备份覆盖回原文件
+  sha256 (restore): 262C6285867EC9396F512500F9D1754D3294C67A378139D98DA1FAC8F35C1DD8
+  byte-identical  : True
+  exit code       : 0   (expected 0)
+
+--- 破坏 ③ 删掉 COVERAGE.md 里 E-V05-1 的登记行（27 行 → 26 行） ---
+  exit code       : 1   (expected non-zero)
+  failing rule    : R-D —— git 索引里存在未登记的 E-* 证据目录 [E-V05-1]
+  restore         : 从备份覆盖回原文件
+  sha256 (restore): 91CADD296654F69E925280169B2EDCCC5BBF911B300F7AE3E53AB27211D287D3
+  byte-identical  : True
+  exit code       : 0   (expected 0)
