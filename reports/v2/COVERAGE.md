@@ -10,3 +10,5 @@
 > - 无产物也要留证：在 `[R]/[Q]` 段写一行 `[R] none —— 本文件无产物类验收，原因：…`。
 >   **none 只约束它所在的那一个文件**：同一文件不得再登记 `[R]/[Q]` 条目，别的会话怎么写与它无关；
 > - 门禁：`go test ./internal/repoguard -run TestV2Evidence -v`（规则见 `internal/repoguard/v2_evidence_test.go` 文件头）。
+> - **门禁实现归口**：`internal/repoguard/**` 只由 W1-00 证据门禁维护者改；其他会话只写自己那份
+>   `COVERAGE.d/<会话>.md`。两边同时改同一份门禁代码会双写冲突（2026-12-01 已发生一次，已归一）。

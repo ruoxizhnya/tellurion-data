@@ -361,20 +361,31 @@ func v2CheckTestEvidence(t *testing.T, root string, reg v2Merged) {
 }
 
 // v2CheckNoneDeclaration 落实 R-C，**按文件**判：none 只约束它所在的这一个文件。
+func v2CheckNoneDeclaration(t *testing.T, reg v2Merged) {
+	t.Helper()
+	for _, issue := range v2NoneDeclarationIssues(reg) {
+		t.Errorf("%s", issue)
+	}
+}
+
+// v2NoneDeclarationIssues 是 R-C 的纯判定（与上报分开，便于 TestV2EvidenceNoneScope 自测规则本身）。
 //
 // 多个会话各写一份登记，A 会话「本文件无产物类验收」跟 B 会话有 `[R]` 证据毫不相干；
 // 按全仓判会逼人把真实的 `[R]` 产物降级进 `[T]`（实例：E-V09-4），那才是假账。
-func v2CheckNoneDeclaration(t *testing.T, reg v2Merged) {
-	t.Helper()
+func v2NoneDeclarationIssues(reg v2Merged) []string {
+	var issues []string
 	for _, decl := range reg.none {
 		reason := decl.reason
 		if reason == "" || (!strings.Contains(reason, "理由") && !strings.Contains(reason, "原因")) {
-			t.Errorf("R-C 失败：%s 声明 none 后必须写清原因 —— 用 `[R] none —— 本文件无产物类验收，原因：…` 这种显式形式，或另起一行 `理由：…`；当前为空或缺「理由/原因」标记", decl.file)
+			issues = append(issues, "R-C 失败："+decl.file+
+				" 声明 none 后必须写清原因 —— 用 `[R] none —— 本文件无产物类验收，原因：…` 这种显式形式，或另起一行 `理由：…`；当前为空或缺「理由/原因」标记")
 		}
 		if len(decl.products) > 0 {
-			t.Errorf("R-C 失败：%s 在同一个文件里既声明 none 又登记了 `[R]/[Q]` 条目 %v —— 单文件内二者互斥（不同文件之间互不影响）", decl.file, decl.products)
+			issues = append(issues, "R-C 失败："+decl.file+" 在同一个文件里既声明 none 又登记了 `[R]/[Q]` 条目 ["+
+				strings.Join(decl.products, ",")+"] —— 单文件内二者互斥（不同文件之间互不影响）")
 		}
 	}
+	return issues
 }
 
 // v2CheckOrphanDirs 落实 R-D：入库的 E-* 目录必须被某个登记文件认领。
@@ -592,6 +603,61 @@ func v2UncoveredIssues(dir, id string) []string {
 		issues = append(issues, "UNCOVERED.md 缺「重开条件」段")
 	}
 	return issues
+}
+
+// TestV2EvidenceNoneScope 钉住 R-C 的**文件级**范围（2026-12-01 订正）。
+//
+// 背景：规则原写「全仓不得同时有 `[R]/[Q]`」，W3 第一条 `[R]`（E-V17-2）落地时把 W1/W2
+// 会话各自写下的「本批不含产物类」none 宣言一起判红 —— 等于让「后来有人交产物」反过来
+// 惩罚早先如实的会话。订正后只查本文件内部互斥，跨文件互不牵连。
+// 这里只测规则本身（纯函数 + 解析），端到端的注入验证留在 mutation.log。
+func TestV2EvidenceNoneScope(t *testing.T) {
+	t.Run("跨文件：A 文件 none、B 文件有 [R] 产物 ⇒ 不报", func(t *testing.T) {
+		reg := v2Merged{
+			products: []string{"E-V17-2"},
+			none:     []v2NoneDecl{{file: "w1-00-evidence-gate.md", reason: "原因：本文件无产物类验收"}},
+		}
+		if issues := v2NoneDeclarationIssues(reg); len(issues) != 0 {
+			t.Fatalf("跨文件的 none 不该报红，实际：%v", issues)
+		}
+	})
+
+	t.Run("同文件：none 与 [R] 并存 ⇒ 必报", func(t *testing.T) {
+		reg := v2Merged{
+			products: []string{"E-V17-2"},
+			none: []v2NoneDecl{{
+				file:     "same-file.md",
+				reason:   "原因：写了也不该算",
+				products: []string{"E-V17-2"},
+			}},
+		}
+		issues := v2NoneDeclarationIssues(reg)
+		if len(issues) != 1 || !strings.Contains(issues[0], "互斥") {
+			t.Fatalf("同文件并存必须报 1 条互斥，实际：%v", issues)
+		}
+	})
+
+	t.Run("none 缺原因 ⇒ 必报", func(t *testing.T) {
+		reg := v2Merged{none: []v2NoneDecl{{file: "no-reason.md"}}}
+		issues := v2NoneDeclarationIssues(reg)
+		if len(issues) != 1 || !strings.Contains(issues[0], "原因") {
+			t.Fatalf("缺原因必须报红，实际：%v", issues)
+		}
+	})
+
+	t.Run("显式 [R] none 行：解析出 none + 原因，且不算产物", func(t *testing.T) {
+		products, _, none, reason := v2ParseCoverage("## [R]/[Q] 登记项\n\n[R] none —— 本文件无产物类验收，原因：本批全是单测\n")
+		if !none || len(products) != 0 || !strings.Contains(reason, "单测") {
+			t.Fatalf("显式 none 解析不对：none=%v products=%v reason=%q", none, products, reason)
+		}
+	})
+
+	t.Run("none 之后的条目行仍按条目算（单文件矛盾抓得住）", func(t *testing.T) {
+		products, _, none, _ := v2ParseCoverage("## [R]/[Q] 登记项\n\nnone\n\n- `E-V17-2` — 矛盾登记\n")
+		if !none || len(products) != 1 || products[0] != "E-V17-2" {
+			t.Fatalf("none 之后的条目没被识别：none=%v products=%v", none, products)
+		}
+	})
 }
 
 // v2UniqueSorted 去重并排序，保证失败输出稳定可 diff。
