@@ -46,3 +46,40 @@ exit code: 0
 ```
 
 结论：把「不一致即阻断」改成不阻断，具名用例必红；逐字节还原后复绿。
+
+## 第 2 轮（D-05 / I-V21.P6）：归档副本损坏时静默退回原分区
+
+对象：`internal/lake/lifecycle.go`
+还原手段：改动前 `Copy-Item` 备份到临时目录，验证后整文件覆盖回来（逐字节还原，非手工回改）。
+
+改坏内容：`LookupByHash` 的归档分支里，副本读失败时不再返回 `ErrArchiveCorrupt`，
+改为静默回退到活动分区——
+
+```go
+if err != nil {
+    if fallback, fallbackErr := ReadHeap(activePath); fallbackErr == nil {
+        return LookupResult{Manifest: fallback.Manifest, ManifestPath: activePath, Rows: fallback.Rows}, nil
+    }
+    return LookupResult{}, fmt.Errorf("%w: %v", ErrArchiveCorrupt, err)
+}
+```
+
+- SHA256（改动前）: 646ADD0C66A30154C9E67DB9BAFD5958FC214191E00A76E961D53A83CE02668A
+- SHA256（改坏后）: 153ED027CB60C726B0E5647FB79141B0C9423A8A00B8194E319D4FC5F7F5DE5B
+
+```text
+go test ./internal/lake -run TestArchiveIdentity -count=1
+--- FAIL: TestArchiveIdentity (0.34s)
+    lifecycle_test.go:462: 归档副本损坏时没有返回 ErrArchiveCorrupt: <nil>
+FAIL
+FAIL	tellurion-data/internal/lake	0.414s
+exit code : 1
+```
+
+还原后：
+
+- SHA256（还原后）: 646ADD0C66A30154C9E67DB9BAFD5958FC214191E00A76E961D53A83CE02668A
+- 与改动前**逐字节一致**（同一 SHA256）。
+- `go test ./internal/lake -run TestArchiveIdentity -count=1` → `ok tellurion-data/internal/lake`，exit code : 0
+
+结论：归档腐坏必须显式失败——静默退回原分区会让归档介质损坏永远发现不了，具名用例必红。

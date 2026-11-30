@@ -49,3 +49,41 @@ exit code : 1
 - SHA256（还原后）: 847F0159F66B43C737F2347DD0D4CCC78ADB8C236B273A91674180C439675B0A
 - 与改动前**逐字节一致**。
 - `go test ./internal/serving -run TestDatasetIdentity -count=1` → `ok`，exit code : 0
+
+## 第 3 轮（D-05 / I-V04.P6）：归档改成「先删后复制」
+
+对象：`internal/lake/lifecycle.go`
+还原手段：改动前 `Copy-Item` 备份到临时目录，验证后整文件覆盖回来（逐字节还原，非手工回改）。
+
+改坏内容：在 `stageArchive` 开头插入「先把源数据文件删掉」再复制——
+
+```go
+for _, manifest := range manifests {
+    if err := os.Remove(filepath.Join(p.Dir(l.root), manifest.DataFile)); err != nil {
+        return err
+    }
+}
+```
+
+- SHA256（改动前）: 646ADD0C66A30154C9E67DB9BAFD5958FC214191E00A76E961D53A83CE02668A
+- SHA256（改坏后）: 471B2828546007D9EC8D754647141749E58385A3B1AD57FACF95C76CB47BC0F2
+
+```text
+go test ./internal/lake -run TestLifecycle -count=1
+--- FAIL: TestLifecycle (0.45s)
+    --- FAIL: TestLifecycle/归档标记与幂等 (0.08s)
+        lifecycle_test.go:213: 归档失败: lake: 归档失败: 打开源文件 ...\0b784200...2c1572.parquet 失败: open ...: The system cannot find the file specified.
+    --- FAIL: TestLifecycle/归档失败保留原分区并告警 (0.07s)
+        lifecycle_test.go:306: 归档失败改了原分区文件集: before=5 after=3
+FAIL
+FAIL	tellurion-data/internal/lake	0.524s
+exit code : 1
+```
+
+还原后：
+
+- SHA256（还原后）: 646ADD0C66A30154C9E67DB9BAFD5958FC214191E00A76E961D53A83CE02668A
+- 与改动前**逐字节一致**（同一 SHA256）。
+- `go test ./internal/lake -run TestLifecycle -count=1` → `ok tellurion-data/internal/lake`，exit code : 0
+
+结论：「归档失败保留原分区」这条不变量是承重的——改成先删后复制，具名用例必红。
