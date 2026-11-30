@@ -1,0 +1,262 @@
+# E-V04-1 · mmap 阈值可行性探针（ADR-051 §4.D4 的 B/op 判据）
+
+- 采集日期：2026-12-01
+- 性质：**库级可行性探针**（临时 module `probe`，不在任何仓内）。它回答的是「parquet-go v0.33.0 上，
+  mmap 读路径的 `B/op` 是否真能低于堆读的 50%」；`internal/lake` 内的正式 `BenchmarkMmapRead`
+  仍由 D-01 落盘（同一判据、同一数据集语义）。
+- 环境：`go version go1.26.11 windows/amd64`；`goos windows` / `goarch amd64`；CPU `AMD Ryzen 7 7840HS`。
+- 依赖（与 data 仓逐字节同版）：`github.com/parquet-go/parquet-go v0.33.0`、`golang.org/x/sys v0.48.0`。
+- 数据集：`200,000` 行 × 4 列（`symbol` / `ts` / `price` / `volume`），落盘 **6,212,036 字节**。
+
+## 1. 结论（先说数）
+
+| 路径 | B/op（三次） | 相对堆读 |
+|---|---|---|
+| 堆读 `BenchmarkHeapRead`（`os.ReadFile` + `bytes.Reader` + `OpenFile`） | 6,234,673 / 6,234,483 / 6,234,651 | 100% |
+| mmap 读 `BenchmarkMmapRead`（`CreateFileMapping`+`MapViewOfFile` → `io.ReaderAt` + `OpenFile`） | 12,025 / 12,025 / 11,943 | **0.19% ~ 0.20%** |
+
+判据（ADR-051 §4.D4）：`mmap B/op < 堆读 B/op × 50%` ⇒ **达成**，实测比值为 **≈0.2%**，距阈值有两个数量级以上余量。
+附带观测（不作判据）：`ns/op` 堆读 1.12–1.53 ms、mmap 读 77–79 µs（约 15–19×）；`allocs/op` 77 vs 71。
+
+数字的量级解释（避免误读）：堆读的 `B/op` 基本等于文件大小（6.21 MB + footer 约 22 KB），
+因为整份文件被 `os.ReadFile` 复制进 Go 堆；mmap 读只剩 footer/metadata 与 reader 结构的分配。
+这正对应 ADR-051 §4.D3 的措辞——**零拷贝覆盖的是"文件字节"，不是解码后的列值**。
+
+## 2. 原始输出
+
+```text
+goos: windows
+goarch: amd64
+pkg: probe
+cpu: AMD Ryzen 7 7840HS w/ Radeon 780M Graphics     
+BenchmarkHeapRead-16    	     100	   1525692 ns/op	 6234673 B/op	      77 allocs/op
+BenchmarkHeapRead-16    	     100	   1472439 ns/op	 6234483 B/op	      77 allocs/op
+BenchmarkHeapRead-16    	     100	   1117094 ns/op	 6234651 B/op	      77 allocs/op
+BenchmarkMmapRead-16    	     100	     77283 ns/op	   12025 B/op	      71 allocs/op
+BenchmarkMmapRead-16    	     100	     77396 ns/op	   12025 B/op	      71 allocs/op
+BenchmarkMmapRead-16    	     100	     78704 ns/op	   11943 B/op	      71 allocs/op
+PASS
+ok  	probe	0.522s
+```
+
+复跑命令（在临时 module 目录内）：
+
+```bash
+go test -run '^$' -bench . -benchmem -benchtime=100x -count=3 -vet=off
+```
+
+`-vet=off` 的原因：探针用 `MapViewOfFile` 返回的 `uintptr` 转 `unsafe.Pointer` 建视图，这是 mmap 的
+惯用写法，但触发 `vet` 的 `unsafeptr` 提示。探针代码不入仓，`vet` 报警不影响被测语义。
+
+## 3. 探针源码（两文件，原样留存以便复跑）
+
+### 3.1 `probe.go`
+
+```go
+// ADR-051 mmap 阈值可行性探针（不属于任何仓；只验证 parquet-go v0.33.0 上
+// 「mmap 读文件字节」相对「堆读整文件」的 B/op 差异是否真能低于 50%）。
+package probe
+
+import (
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"testing"
+	"unsafe"
+
+	"github.com/parquet-go/parquet-go"
+	"golang.org/x/sys/windows"
+)
+
+// Row 是探针数据集的一行：3 列、可读可写、可压缩。
+type Row struct {
+	Symbol string  `parquet:"symbol"`
+	TS     int64   `parquet:"ts"`
+	Price  float64 `parquet:"price"`
+	Volume float64 `parquet:"volume"`
+}
+
+const probeRows = 200_000
+
+// buildDataset 生成一次数据集并返回路径；已存在则直接复用。
+func buildDataset(tb testing.TB) string {
+	tb.Helper()
+	path := filepath.Join(os.TempDir(), "parquet-mmap-probe-dataset.parquet")
+	if st, err := os.Stat(path); err == nil && st.Size() > 0 {
+		return path
+	}
+	f, err := os.Create(path)
+	if err != nil {
+		tb.Fatalf("创建数据集失败: %v", err)
+	}
+	w := parquet.NewGenericWriter[Row](f)
+	buf := make([]Row, 1024)
+	for i := 0; i < probeRows; {
+		n := len(buf)
+		if probeRows-i < n {
+			n = probeRows - i
+		}
+		for j := 0; j < n; j++ {
+			k := i + j
+			buf[j] = Row{
+				Symbol: fmt.Sprintf("SYM%04d", k%997),
+				TS:     int64(1600000000000000000 + k*1e9),
+				Price:  float64(k%10000) / 100,
+				Volume: float64(k % 7919),
+			}
+		}
+		if _, err := w.Write(buf[:n]); err != nil {
+			tb.Fatalf("写数据集失败: %v", err)
+		}
+		i += n
+	}
+	if err := w.Close(); err != nil {
+		tb.Fatalf("关闭 writer 失败: %v", err)
+	}
+	if err := f.Close(); err != nil {
+		tb.Fatalf("关闭文件失败: %v", err)
+	}
+	return path
+}
+
+// mappedFile 是调用方侧 mmap：Windows CreateFileMapping + MapViewOfFile，
+// 视图以 io.ReaderAt 交给 parquet.OpenFile，文件字节不进 Go 堆。
+type mappedFile struct {
+	data []byte
+	addr uintptr
+	hmap windows.Handle
+	hfil windows.Handle
+}
+
+func openMapped(path string) (*mappedFile, error) {
+	p, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return nil, err
+	}
+	h, err := windows.CreateFile(p, windows.GENERIC_READ,
+		windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
+		return nil, err
+	}
+	hm, err := windows.CreateFileMapping(h, nil, windows.PAGE_READONLY, 0, 0, nil)
+	if err != nil {
+		windows.CloseHandle(h)
+		return nil, err
+	}
+	addr, err := windows.MapViewOfFile(hm, windows.FILE_MAP_READ, 0, 0, 0)
+	if err != nil {
+		windows.CloseHandle(hm)
+		windows.CloseHandle(h)
+		return nil, err
+	}
+	var fi windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(h, &fi); err != nil {
+		windows.UnmapViewOfFile(addr)
+		windows.CloseHandle(hm)
+		windows.CloseHandle(h)
+		return nil, err
+	}
+	size := int64(fi.FileSizeHigh)<<32 | int64(fi.FileSizeLow)
+	return &mappedFile{
+		data: unsafe.Slice((*byte)(unsafe.Pointer(addr)), int(size)),
+		addr: addr,
+		hmap: hm,
+		hfil: h,
+	}, nil
+}
+
+func (m *mappedFile) close() {
+	windows.UnmapViewOfFile(m.addr)
+	windows.CloseHandle(m.hmap)
+	windows.CloseHandle(m.hfil)
+}
+
+// sliceReaderAt 以零拷贝方式在映射视图上实现 io.ReaderAt。
+type sliceReaderAt struct{ data []byte }
+
+func (r sliceReaderAt) ReadAt(p []byte, off int64) (int, error) {
+	if off < 0 || off > int64(len(r.data))-int64(len(p)) {
+		return 0, io.EOF
+	}
+	copy(p, r.data[off:])
+	return len(p), nil
+}
+
+// readWork 是两条路径必须做的同一份工作：打开文件 → 读 footer/metadata → 数 row group。
+func readWork(tb testing.TB, r io.ReaderAt, size int64) {
+	tb.Helper()
+	f, err := parquet.OpenFile(r, size)
+	if err != nil {
+		tb.Fatalf("OpenFile 失败: %v", err)
+	}
+	if f.Metadata() == nil || len(f.RowGroups()) == 0 {
+		tb.Fatalf("metadata/row group 为空")
+	}
+}
+```
+
+### 3.2 `bench_test.go`
+
+```go
+package probe
+
+import (
+	"bytes"
+	"os"
+	"testing"
+)
+
+// BenchmarkHeapRead 是「堆读」基线：整文件读进 Go 堆（os.ReadFile），
+// 再以 bytes.Reader 交给 parquet.OpenFile。
+func BenchmarkHeapRead(b *testing.B) {
+	path := buildDataset(b)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			b.Fatalf("ReadFile 失败: %v", err)
+		}
+		readWork(b, bytes.NewReader(raw), int64(len(raw)))
+	}
+}
+
+// BenchmarkMmapRead 是「mmap 读」：文件字节由调用方 mmap，视图以 io.ReaderAt
+// 交给 parquet.OpenFile，Go 堆不持有文件内容。
+func BenchmarkMmapRead(b *testing.B) {
+	path := buildDataset(b)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		m, err := openMapped(path)
+		if err != nil {
+			b.Fatalf("mmap 失败: %v", err)
+		}
+		readWork(b, sliceReaderAt{data: m.data}, int64(len(m.data)))
+		m.close()
+	}
+}
+```
+
+### 3.3 `go.mod`
+
+```text
+module probe
+
+go 1.26.0
+
+require (
+	github.com/parquet-go/parquet-go v0.33.0
+	golang.org/x/sys v0.48.0
+)
+```
+
+## 4. 这份探针**不能**冒充的东西
+
+| 项 | 状态 | 归属 |
+|---|---|---|
+| `internal/lake` 里的正式 `BenchmarkMmapRead` / `TestMmapEquivalence`（mmap 读数与堆读数逐字节一致） | **未覆盖** | D-01（`I-V04.P1`），判据 ADR-051 §4.D4 |
+| 真实行情数据（列基数、字符串长度、字典页命中率与探针合成的均匀数据不同） | **未覆盖**：本探针只证明"库层 B/op 量级成立"，不证明在真实数据上仍 <50% | D-01 用真实快照复跑 |
+| Linux/macOS 的 mmap 路径（`unix.Mmap`） | **未覆盖**：探针仅 Windows | D-01 的 `reader_mmap.go` 需跨平台 |
+| 每行解码（`parquet.Reader` 读值）的分配 | **不计入**：两条路径都要解码，按 ADR-051 §4.D3 不属于零拷贝主张 | D-01 如另测，须单列 |

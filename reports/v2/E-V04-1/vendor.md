@@ -3,7 +3,9 @@
 - 采集日期：2026-12-01
 - 仓：`tellurion-data`（`main`，基线提交 `8ffb707`）
 - 决策载体：`tellurion-docs:docs/adr/adr-051-parquet-lake-vendor.md`（Status: Accepted）
-- 本条产物性质：**依赖钉版证据**。本条不执行 mmap 基准；`BenchmarkMmapRead` / `BenchmarkHeapRead` 的阈值产物 `bench-mmap.txt` 由 D-01（`I-V04.P1`）落盘，判据见 ADR-051 §4.D4。
+- 本条产物性质：**依赖钉版证据 + mmap 阈值的库级可行性探针**。钉版部分见 §1~§4；阈值探针见 §5 与同目录
+  `bench-mmap.txt`。`internal/lake` 内的正式 `BenchmarkMmapRead` / `TestMmapEquivalence` 仍由 D-01
+  （`I-V04.P1`）落盘，判据同 ADR-051 §4.D4。
 
 ## 1. 钉死的版本
 
@@ -97,10 +99,25 @@ exit 0
 
 结果：`GREEN: 0.33.0 (1 occurrences in ADR-051)`，退出码 0。破坏验证（改坏应红、逐字节还原后应绿）见同目录 `mutation.log`。
 
-## 5. 本条未覆盖的部分（不得写成通过）
+## 5. mmap 阈值（ADR-051 §4.D4）：已跑，实测达成
+
+判据：`mmap 读 B/op < 堆读 B/op × 50%`。本条交付了一份**库级可行性探针**（临时 module，不入仓），
+完整源码、原始输出与复跑命令见同目录 `bench-mmap.txt`。
+
+| 路径 | B/op（三次实测） | 相对堆读 |
+|---|---|---|
+| 堆读（`os.ReadFile` + `bytes.Reader` + `OpenFile`） | 6,234,673 / 6,234,483 / 6,234,651 | 100% |
+| mmap 读（`CreateFileMapping`+`MapViewOfFile` → `io.ReaderAt` + `OpenFile`） | 12,025 / 12,025 / 11,943 | **≈0.2%** |
+
+数据集：200,000 行 × 4 列，落盘 6,212,036 字节；环境 `go1.26.11 windows/amd64`，parquet-go `v0.33.0`。
+结论：**阈值达成**（≈0.2% ≪ 50%），ADR-051 的 mmap 零拷贝主张在本探针口径下**未被证伪**，无需触发回退分支。
+
+同目录 `mutation.log` 覆盖的是本条的另一条可证伪判据（ADR-051 ↔ `go.mod` 版本一致性）。
+
+## 6. 本条未覆盖的部分（不得写成通过）
 
 | 项 | 状态 | 归属 |
 |---|---|---|
-| `BenchmarkMmapRead` / `BenchmarkHeapRead` 的 `B/op` 阈值（< 堆读 50%） | **未覆盖**：`internal/lake` 尚不存在，无被测代码 | D-01（`I-V04.P1`），判据 ADR-051 §4.D4 |
-| `TestParquetRoundTrip` / `TestMmapEquivalence` | **未覆盖**：同上 | D-01 |
+| `internal/lake` 内的正式 `BenchmarkMmapRead` / `BenchmarkHeapRead`（同判据、真实数据、跨平台 mmap） | **未覆盖**：`internal/lake` 尚不存在，无被测代码；本节数字来自仓外探针，不能替代它 | D-01（`I-V04.P1`），判据 ADR-051 §4.D4 |
+| `TestParquetRoundTrip` / `TestMmapEquivalence`（mmap 与堆读逐字节一致） | **未覆盖**：同上 | D-01 |
 | `TestExportParquet`（Parquet 导出） | **未覆盖**：`internal/serving` 未改 | D-04（`I-V04.P5`） |
