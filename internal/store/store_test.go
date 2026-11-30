@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -175,6 +176,133 @@ func TestReadBars_EmptySymbolsSkipsQuery(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, bars)
 	assert.Empty(t, db.lastSQL, "空票池不该发查询")
+}
+
+// ─── I-V30.P1 · store 读面 PIT 闸门 ──────────────────────────
+
+// TestPITGate 是 `I-V30.P1` / `E-V30-3` 的判据
+// （`go test ./internal/store -run TestPITGate -v`）。
+//
+// 它钉住读面闸门的四条：① 按 `knowledge_time <= as_of` 过滤；② 缺
+// knowledge_time 的行被排除**且被计数**（不静默丢行）；③ 零 as_of fail-closed
+// 且不发查询（不读墙钟、不猜「现在」）；④ `event_time` 不参与判定。
+func TestPITGate(t *testing.T) {
+	asOf := time.Date(2026, 1, 15, 7, 0, 0, 0, time.UTC) // 北京 15:00
+
+	t.Run("filters by knowledge time and counts every dropped row", func(t *testing.T) {
+		db := &fakeDB{rows: [][]any{
+			{"600519.SH", day(2026, 1, 13), 1.0, 2.0, 0.5, 1.5, 100.0, 150.0, 3, asOf.Add(-48 * time.Hour)},
+			{"600519.SH", day(2026, 1, 15), 1.0, 2.0, 0.5, 1.5, 100.0, 150.0, 3, asOf}, // 恰好 = as_of ⇒ 可见
+			{"600519.SH", day(2026, 1, 16), 1.0, 2.0, 0.5, 1.5, 100.0, 150.0, 3, asOf.Add(time.Nanosecond)},
+			{"600519.SH", day(2026, 1, 17), 1.0, 2.0, 0.5, 1.5, 100.0, 150.0, 3, nil}, // 缺可见时刻
+		}}
+		s := newStore(t, db)
+
+		read, err := s.ReadBarsAsOf(context.Background(), []string{"600519.SH"},
+			day(2026, 1, 1), day(2026, 1, 31), market.Freq1d, asOf)
+		require.NoError(t, err)
+
+		require.Len(t, read.Bars, 2, "未来行与缺时刻行都不得出现在结果里")
+		assert.Equal(t, day(2026, 1, 13), read.Bars[0].Date)
+		assert.Equal(t, day(2026, 1, 15), read.Bars[1].Date, "knowledge_time 恰好等于 as_of ⇒ 可见")
+		assert.Equal(t, 2, read.PIT.Visible)
+		assert.Equal(t, 1, read.PIT.DroppedFuture)
+		assert.Equal(t, 1, read.PIT.DroppedUnknown)
+		assert.Equal(t, 2, read.PIT.Dropped())
+		assert.Equal(t, asOf, read.PIT.AsOf)
+		assert.Equal(t, 4, read.PIT.Visible+read.PIT.Dropped(), "行数必须可对账：不许静默丢行")
+		assert.Contains(t, db.lastSQL, "visible_at", "可见时刻必须从列里取")
+		assert.NotContains(t, db.lastSQL, "event_time", "读面不许引入第二套 event_time 列")
+	})
+
+	t.Run("event time never decides visibility", func(t *testing.T) {
+		db := &fakeDB{rows: [][]any{
+			// 事实发生日已在 as_of 之后，但当晚就可知 ⇒ 必须保留。
+			{"600519.SH", day(2026, 1, 16), 1.0, 2.0, 0.5, 1.5, 100.0, 150.0, 3, asOf.Add(-time.Hour)},
+			// 事实发生日远在 as_of 之前，但三天后才入库 ⇒ 必须挡下。
+			{"600519.SH", day(2026, 1, 10), 1.0, 2.0, 0.5, 1.5, 100.0, 150.0, 3, asOf.Add(72 * time.Hour)},
+		}}
+		s := newStore(t, db)
+
+		read, err := s.ReadBarsAsOf(context.Background(), []string{"600519.SH"},
+			day(2026, 1, 1), day(2026, 1, 31), market.Freq1d, asOf)
+		require.NoError(t, err)
+
+		require.Len(t, read.Bars, 1)
+		assert.Equal(t, day(2026, 1, 16), read.Bars[0].Date,
+			"判定只看 knowledge_time：event_time 晚于 as_of 不影响可见")
+		assert.Equal(t, 1, read.PIT.DroppedFuture,
+			"event_time 早于 as_of 但 knowledge_time 晚于它，仍必须挡下")
+	})
+
+	t.Run("zero as_of fails closed before any query", func(t *testing.T) {
+		db := &fakeDB{rows: [][]any{
+			{"600519.SH", day(2026, 1, 15), 1.0, 2.0, 0.5, 1.5, 100.0, 150.0, 3, asOf},
+		}}
+		s := newStore(t, db)
+
+		_, err := s.ReadBarsAsOf(context.Background(), []string{"600519.SH"},
+			day(2026, 1, 1), day(2026, 1, 31), market.Freq1d, time.Time{})
+		require.ErrorIs(t, err, ErrPITAsOfRequired)
+		assert.Empty(t, db.lastSQL, "拿不到 as_of 就不该发查询（不读墙钟、不猜现在）")
+	})
+
+	t.Run("minute reads are gated too", func(t *testing.T) {
+		ts := time.Date(2026, 1, 15, 1, 30, 0, 0, time.UTC)
+		db := &fakeDB{rows: [][]any{
+			{"600519.SH", ts, 1.0, 2.0, 0.5, 1.5, 10.0, 1500.0, ts.Add(time.Minute)},                      // 09:31 SH 可见
+			{"600519.SH", ts.Add(time.Minute), 1.0, 2.0, 0.5, 1.5, 10.0, 1500.0, ts.Add(2 * time.Minute)}, // 09:32 SH 可见
+		}}
+		s := newStore(t, db)
+
+		read, err := s.ReadBarsAsOf(context.Background(), []string{"600519.SH"},
+			ts.Add(-time.Hour), ts.Add(time.Hour), market.Freq1m, ts.Add(time.Minute))
+		require.NoError(t, err)
+
+		require.Len(t, read.Bars, 1)
+		assert.Equal(t, ts, read.Bars[0].Date)
+		assert.Equal(t, 1, read.PIT.DroppedFuture)
+		assert.Contains(t, db.lastSQL, "market.ohlcv_minute")
+		assert.Contains(t, db.lastSQL, "visible_at")
+	})
+
+	t.Run("15m is rejected like the raw read", func(t *testing.T) {
+		s := newStore(t, &fakeDB{})
+		_, err := s.ReadBarsAsOf(context.Background(), []string{"600519.SH"},
+			day(2026, 1, 1), day(2026, 1, 31), market.Freq15m, asOf)
+		require.ErrorIs(t, err, ErrUnsupportedFrequency)
+	})
+
+	t.Run("empty universe skips the query and reports zero", func(t *testing.T) {
+		db := &fakeDB{}
+		s := newStore(t, db)
+		read, err := s.ReadBarsAsOf(context.Background(), nil, day(2026, 1, 1), day(2026, 1, 31), market.Freq1d, asOf)
+		require.NoError(t, err)
+		assert.Empty(t, read.Bars)
+		assert.Empty(t, db.lastSQL)
+		assert.Zero(t, read.PIT.Dropped())
+	})
+
+	t.Run("propagates read errors", func(t *testing.T) {
+		s := newStore(t, &fakeDB{err: errors.New("boom")})
+		_, err := s.ReadBarsAsOf(context.Background(), []string{"600519.SH"},
+			day(2026, 1, 1), day(2026, 1, 31), market.Freq1d, asOf)
+		require.Error(t, err)
+	})
+
+	t.Run("gate itself refuses a zero as_of", func(t *testing.T) {
+		_, err := PITGate(nil, time.Time{})
+		require.ErrorIs(t, err, ErrPITAsOfRequired)
+
+		read, err := PITGate([]market.OHLCV{dailyBarForGate("600519.SH", day(2026, 1, 15), asOf)}, asOf)
+		require.NoError(t, err)
+		assert.Len(t, read.Bars, 1)
+		assert.Equal(t, 1, read.PIT.Visible)
+	})
+}
+
+func dailyBarForGate(symbol string, tradeDate, visibleAt time.Time) market.OHLCV {
+	return market.OHLCV{Symbol: symbol, Date: tradeDate, Close: 1, Frequency: market.Freq1d, VisibleAt: visibleAt}
 }
 
 // ─── TradingCalendar ─────────────────────────────────────────

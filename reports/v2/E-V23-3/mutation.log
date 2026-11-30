@@ -1,0 +1,44 @@
+=== E-V23-3 / mutation #1 ===
+time (local)      : 2026-11-30 22:11:23
+file              : internal/schema/visible_at.go
+mutation          : predicate boundary flipped: knowledge_time <= as_of becomes knowledge_time >= as_of
+sha256 (original) : 47E72BD22D8C350D607ACCCFF6F74BAF8FE90B791B48F61FEC4F0B8EF4650D24
+command           : go test ./internal/schema -run TestVisibleAt -count=1
+--- mutated ---
+  exit code       : 1   (expected non-zero)
+  failing lines   :
+    --- FAIL: TestVisibleAt (0.00s)
+        --- FAIL: TestVisibleAt/event_time_never_decides_visibility (0.00s)
+    FAIL
+    FAIL	tellurion-data/internal/schema	0.070s
+    FAIL
+restore           : copy back from byte backup
+sha256 (restored) : 47E72BD22D8C350D607ACCCFF6F74BAF8FE90B791B48F61FEC4F0B8EF4650D24
+byte-identical    : True
+--- restored ---
+  exit code       : 0   (expected 0)
+  result          : 
+    ok  	tellurion-data/internal/schema	0.075s
+
+=== E-V23-3 / mutation #2 ===
+time (local)      : 2026-11-30 22:11:25
+file              : internal/schema/visible_at.go
+mutation          : visibility decision switched to event_time (DualTime.VisibleAsOf reads EventTime)
+sha256 (original) : 47E72BD22D8C350D607ACCCFF6F74BAF8FE90B791B48F61FEC4F0B8EF4650D24
+command           : go test ./internal/schema -run TestVisibleAt -count=1
+--- mutated ---
+  exit code       : 1   (expected non-zero)
+  failing lines   :
+    --- FAIL: TestVisibleAt (0.00s)
+        --- FAIL: TestVisibleAt/missing_knowledge_time_is_never_usable (0.00s)
+        --- FAIL: TestVisibleAt/event_time_never_decides_visibility (0.00s)
+    FAIL
+    FAIL	tellurion-data/internal/schema	0.067s
+    FAIL
+restore           : copy back from byte backup
+sha256 (restored) : 47E72BD22D8C350D607ACCCFF6F74BAF8FE90B791B48F61FEC4F0B8EF4650D24
+byte-identical    : True
+--- restored ---
+  exit code       : 0   (expected 0)
+  result          : 
+    ok  	tellurion-data/internal/schema	0.062s

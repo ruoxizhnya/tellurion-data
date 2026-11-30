@@ -96,6 +96,9 @@ func normalizeExportFormat(raw string) (string, error) {
 }
 
 // validateExportPIT 逐行验证「导出即 PIT」。按 symbol 排序遍历，错误因此可复现。
+//
+// 判据直接用 contracts 的 `market.OHLCV.VisibleBy`（`visible_at <= as_of`，
+// 与 data 读面同一个谓词）；数值口径以那边为准，这里只负责分诊出两种消息。
 func validateExportPIT(bars map[string][]market.OHLCV, asOf time.Time) error {
 	symbols := make([]string, 0, len(bars))
 	for symbol := range bars {
@@ -108,7 +111,7 @@ func validateExportPIT(bars map[string][]market.OHLCV, asOf time.Time) error {
 				return fmt.Errorf("%w: %s at %s has no visible_at; it cannot be proven point-in-time",
 					ErrExportPITViolation, symbol, bar.Date.Format(time.RFC3339))
 			}
-			if bar.VisibleAt.After(asOf) {
+			if !bar.VisibleBy(asOf) {
 				return fmt.Errorf("%w: %s visible_at %s is after as_of %s",
 					ErrExportPITViolation, symbol, bar.VisibleAt.Format(time.RFC3339), asOf.Format(time.RFC3339))
 			}

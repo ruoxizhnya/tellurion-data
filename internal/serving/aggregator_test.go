@@ -62,6 +62,11 @@ type fakeBars struct {
 	gotFrom time.Time
 	gotTo   time.Time
 	gotSyms []string
+
+	// 带闸门读面（ReadBarsAsOf）的调用痕迹与要回报的计量。
+	asOfCalls int
+	gotAsOf   time.Time
+	pit       PITReport
 }
 
 func (f *fakeBars) ReadBars(_ context.Context, symbols []string, from, to time.Time, frequency market.Frequency) ([]market.OHLCV, error) {
@@ -69,6 +74,22 @@ func (f *fakeBars) ReadBars(_ context.Context, symbols []string, from, to time.T
 	f.gotSyms = append([]string(nil), symbols...)
 	f.gotFrom, f.gotTo, f.gotFreq = from, to, frequency
 	return append([]market.OHLCV(nil), f.bars...), f.err
+}
+
+// ReadBarsAsOf 只记录调用并把预置计量原样回报：闸门行为由
+// `internal/store.TestPITGate` 钉住，这里测的是「供给面真的走了闸门读面」。
+func (f *fakeBars) ReadBarsAsOf(_ context.Context, symbols []string, from, to time.Time, frequency market.Frequency, asOf time.Time) (BarRead, error) {
+	f.calls++
+	f.asOfCalls++
+	f.gotSyms = append([]string(nil), symbols...)
+	f.gotFrom, f.gotTo, f.gotFreq = from, to, frequency
+	f.gotAsOf = asOf
+	report := f.pit
+	report.AsOf = asOf
+	if report.Visible == 0 && report.Dropped() == 0 {
+		report.Visible = len(f.bars)
+	}
+	return BarRead{Bars: append([]market.OHLCV(nil), f.bars...), PIT: report}, f.err
 }
 
 // ─── 装配 ─────────────────────────────────────────────────────
@@ -306,6 +327,39 @@ func TestResolve_RejectsBatchWithMissingVisibleAt(t *testing.T) {
 
 	_, err := h.agg.Resolve(context.Background(), baseRequest())
 	require.ErrorIs(t, err, normalize.ErrVisibleAtMissing)
+}
+
+// 读面闸门报「有行缺 knowledge_time」⇒ 必须显式失败：那些行已被排除并计数，
+// 不许当成「这几天没有数据」（ADR-049 D4：降级必须显式）。
+func TestResolve_FailsClosedWhenTheGateDropsRowsWithoutKnowledgeTime(t *testing.T) {
+	h := newHarness(t)
+	h.bars.pit = PITReport{DroppedUnknown: 3}
+
+	_, err := h.agg.Resolve(context.Background(), baseRequest())
+	require.ErrorIs(t, err, ErrPITKnowledgeTimeMissing)
+}
+
+// 直接频率（1d）必须走带闸门的读面，且 as_of 透传到 port（闸门读的是真 as_of）；
+// 15m 走原样读、先聚合后过滤，不得在读面提前过闸（否则会放出半桶）。
+func TestResolve_DirectReadGoesThroughThePITGate(t *testing.T) {
+	h := newHarness(t)
+	req := baseRequest()
+	res, err := h.agg.Resolve(context.Background(), req)
+	require.NoError(t, err)
+
+	require.Equal(t, 1, h.bars.asOfCalls, "1d 必须走 ReadBarsAsOf")
+	require.True(t, h.bars.gotAsOf.Equal(req.AsOf), "as_of 必须原样透传到读面")
+	require.NotEmpty(t, res.Hash)
+
+	h15 := newHarness(t)
+	h15.bars.bars = []market.OHLCV{minuteBar("600000.SH", shTimestamp(9, 30), 10)}
+	req15 := baseRequest()
+	req15.Frequency = market.Freq15m
+	req15.AsOf = shTimestamp(15, 0)
+	_, err = h15.agg.Resolve(context.Background(), req15)
+	require.NoError(t, err)
+	require.Zero(t, h15.bars.asOfCalls, "15m 不走闸门读面：先聚合后过滤")
+	require.Equal(t, 1, h15.bars.calls)
 }
 
 func TestResolve_Aggregates15mFromOneMinute(t *testing.T) {

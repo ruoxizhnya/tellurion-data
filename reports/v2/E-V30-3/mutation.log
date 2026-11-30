@@ -1,0 +1,45 @@
+=== E-V30-3 / mutation #1 ===
+time (local)      : 2026-11-30 22:11:28
+file              : internal/store/availability.go
+mutation          : read-surface gate uses event_time (bar.Date) instead of knowledge_time (bar.VisibleAt)
+sha256 (original) : B22BB42899B4D754E3989313948D88FAC974EB10EB890AC67E7A37CC1D2A819F
+command           : go test ./internal/store -run TestPITGate -count=1
+--- mutated ---
+  exit code       : 1   (expected non-zero)
+  failing lines   :
+    --- FAIL: TestPITGate (0.00s)
+        --- FAIL: TestPITGate/filters_by_knowledge_time_and_counts_every_dropped_row (0.00s)
+        --- FAIL: TestPITGate/event_time_never_decides_visibility (0.00s)
+        --- FAIL: TestPITGate/minute_reads_are_gated_too (0.00s)
+    FAIL
+    FAIL	tellurion-data/internal/store	0.065s
+restore           : copy back from byte backup
+sha256 (restored) : B22BB42899B4D754E3989313948D88FAC974EB10EB890AC67E7A37CC1D2A819F
+byte-identical    : True
+--- restored ---
+  exit code       : 0   (expected 0)
+  result          : 
+    ok  	tellurion-data/internal/store	0.058s
+
+=== E-V30-3 / mutation #2 ===
+time (local)      : 2026-11-30 22:11:31
+file              : internal/schema/visible_at.go
+mutation          : shared predicate boundary flipped: knowledge_time <= as_of becomes knowledge_time >= as_of
+sha256 (original) : 47E72BD22D8C350D607ACCCFF6F74BAF8FE90B791B48F61FEC4F0B8EF4650D24
+command           : go test ./internal/store -run TestPITGate -count=1
+--- mutated ---
+  exit code       : 1   (expected non-zero)
+  failing lines   :
+    --- FAIL: TestPITGate (0.00s)
+        --- FAIL: TestPITGate/filters_by_knowledge_time_and_counts_every_dropped_row (0.00s)
+        --- FAIL: TestPITGate/event_time_never_decides_visibility (0.00s)
+        --- FAIL: TestPITGate/minute_reads_are_gated_too (0.00s)
+    FAIL
+    FAIL	tellurion-data/internal/store	0.079s
+restore           : copy back from byte backup
+sha256 (restored) : 47E72BD22D8C350D607ACCCFF6F74BAF8FE90B791B48F61FEC4F0B8EF4650D24
+byte-identical    : True
+--- restored ---
+  exit code       : 0   (expected 0)
+  result          : 
+    ok  	tellurion-data/internal/store	0.062s

@@ -7,8 +7,13 @@ import (
 	"io"
 	"net"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/ruoxizhnya/tellurion-contracts/domain/market"
+
+	"tellurion-data/internal/schema"
+	"tellurion-data/internal/serving"
 )
 
 // ErrDependencyUnavailable 是「PG 不可达」这一类的唯一哨兵。
@@ -62,4 +67,43 @@ func classifyDependency(err error) error {
 
 func dependencyError(err error) error {
 	return fmt.Errorf("%w: %v", ErrDependencyUnavailable, err)
+}
+
+// ErrPITAsOfRequired 是「读面拿不到 as_of」的唯一哨兵。
+//
+// 零值 as_of ⇒ 拒绝整次读：本层**不读墙钟**、不拿「现在」顶替（读钟即不可
+// 复现，且会把「未来才可知」的行放行）。与 `normalize.VisibleAsOf` 的零
+// as_of 拒收同口径。
+var ErrPITAsOfRequired = errors.New("store: PIT read requires a non-zero as_of")
+
+// PITGate 是 store 读面的 PIT 执行组件（ADR-049 D1：可见性过滤的唯一执行点
+// 在 data 读面，不在 core）。
+//
+// 判定用 `schema.DualTime`（event_time 只被携带、**不参与**判定）：
+//   - 缺 `knowledge_time`（`visible_at` 为 NULL）⇒ 排除，计 `DroppedUnknown`；
+//   - `knowledge_time` 晚于 as_of ⇒ 排除，计 `DroppedFuture`；
+//   - 其余保留，计 `Visible`。
+//
+// 被挡下的行**必须可数**：静默丢行等于把「未声明的可见性」当成「永远可见」
+// （V-23 判据③ / ADR-049 D4），调用方据此显式降级或失败。
+func PITGate(bars []market.OHLCV, asOf time.Time) (serving.BarRead, error) {
+	if asOf.IsZero() {
+		return serving.BarRead{}, ErrPITAsOfRequired
+	}
+	report := serving.PITReport{AsOf: asOf}
+	out := make([]market.OHLCV, 0, len(bars))
+	for _, bar := range bars {
+		// event_time = bar.Date（trade_date / ts）；knowledge_time = visible_at 列。
+		dt := schema.DualTime{EventTime: bar.Date, KnowledgeTime: bar.VisibleAt}
+		switch {
+		case !dt.Usable():
+			report.DroppedUnknown++
+		case !dt.VisibleAsOf(asOf):
+			report.DroppedFuture++
+		default:
+			out = append(out, bar)
+			report.Visible++
+		}
+	}
+	return serving.BarRead{Bars: out, PIT: report}, nil
 }

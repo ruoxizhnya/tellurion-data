@@ -204,6 +204,21 @@ verified-by: 2026-11-30 as-built 对账：订正 §9.4 历史句的"22 张"为"X
 5. **回填测试证据（2026-10-24，P6，仅测试库）**：`TestBackfillSuite_TestDatabaseOnly`（`-tags backfill`）PASS —— A 集 12 张回填后无 NULL 且逐档取值符合 §6.3/§6.4（after_close 显式 15:00 北京、锚点列、`ingest_time`、`created_at`），哨兵逐条对账且二次执行不改值，B 集 `as_of` 不改写、C 集无 `visible_at`；临时 schema 跑完即删。**生产 DSN 自动 skip**由 `TestBackfillTestDSN_ProductionDatabaseIsSkippedNotRun` 钉住（只读 `DATA_TEST_DSN`，库名须 `_test`）。**破坏验证**：`057a` 改成 `SET visible_at = trade_date` ⇒ 禁止第四档用例 + 测试库取值/零点两条断言红；逐字节还原后绿（SHA256 一致）。
 6. **写面经 HTTP 的覆盖面（2026-10-25，H4 ②）**：`POST /ingest/points` 的 A 集门与 `ON CONFLICT DO NOTHING` 语句形状由 `internal/httpapi/points_test.go:TestIngestPointsThroughRealWriter` 在**真 `store.Writer`** 上钉住（B 集 `daily_basic` / C 集 `fundamentals` 过闸门后仍被写面拒收，且一条 INSERT 都没发出；A 集 `ohlcv_daily` 发出的 SQL 含 `visible_at` 列）。「缺 `visible_at` 整批不落」在装配层另有一条独立腿（`internal/assembly`：`TestWriteRejectsWholeBatchWithoutAnchorAndNeverCallsStore`）。⚠️ **诚实边界（2026-11-10 更新）**：上述单测不连库；真 SQL 腿由 `internal/store` 的 `DATABASE_URL`-gated PG 套件覆盖，写端点已于 2026-11-07 晚在真 PG（便携 16.2）上端到端跑过（同内容 200 / 改内容 409 / 停库 503），见 `api-schema.md` §1 注。
 
+### 6.7 V2.0 双时点与读面 PIT 闸门（2026-12-01，I-V23.P1 / I-V30.P1 / I-V30.P2）
+
+> 依据：`tellurion-docs:docs/design/v2-0-implementation-design.md` §1 的 V-23 / V-30，ADR-049 D1/D4。
+> 本节只补**已落地**的形状与执法点，不改 6.3 的锚点重算式。
+
+| 项 | 落地 |
+|---|---|
+| 双时点类型 | `internal/schema/visible_at.go`：`DualTime{EventTime, KnowledgeTime}`。`KnowledgeTime` **就是 `visible_at` 列**（不另建列，同表两个锚点必漂）；`EventTime` 是事实发生时间（`trade_date` / `ts` / `ann_time` / 观测期），**只携带、不参与可见性判定** |
+| 缺可知时间 | `NewDualTime` 缺 `knowledge_time` ⇒ `ErrKnowledgeTimeMissing`；零值 `DualTime.Usable()==false`。**未声明的可见性不是「永远可见」**，一律 fail-closed |
+| 唯一谓词 | `schema.KnowledgeTimeVisibleAsOf(knowledge, asOf)`：`knowledge_time <= as_of`，瞬间比较（带任意 Location 与 UTC 等价）。`normalize.VisibleAsOf`、store 闸门、`serving` 导出校验三处都收敛到它；`schema_test.go:TestPITSemantics` 用真值表与 contracts `market.OHLCV.VisibleBy` 逐点对账，contracts 漂移即红 |
+| 读面闸门 | `internal/store/availability.go`：`PITGate(bars, asOf)` + `Store.ReadBarsAsOf(...)`（ADR-049 D1：过滤在 data 读面，不在 core）。零 `as_of` ⇒ `ErrPITAsOfRequired` 且**不发查询**（不读墙钟）；未来行计 `DroppedFuture`、缺时刻行计 `DroppedUnknown`，`Visible+Dropped == 入参行数`，**静默丢行不允许** |
+| 判据 | `go test ./internal/schema -run TestVisibleAt`（E-V23-3）、`go test ./internal/schema -run TestPITSemantics`（E-V30-3）、`go test ./internal/store -run TestPITGate`（E-V30-3）；破坏验证留痕 `reports/v2/E-V23-3/mutation.log`、`reports/v2/E-V30-3/mutation.log` |
+| 仍是兼容读面 | `Store.ReadBars` 不带 as_of（G3 只读兼容端点用），文档与代码注释同注明「不做 PIT 过滤」；需要 PIT 的调用方**只能**走 `ReadBarsAsOf` |
+
+
 ## 7. K3 十张「有表无写者」的处置（SVC-DATA-G2 ③③，2026-11-07）
 
 > **问题来源**：材料 `tellurion:docs/design/qt-decoupling/core-governance-decision-materials-2026-10-26.md` §5.2 K3 列出本仓 DDL 里 **10 张表在今天没有任何本仓写者**（market 侧 7 + ingest 侧 3）。

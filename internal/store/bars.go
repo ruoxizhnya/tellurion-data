@@ -6,9 +6,12 @@ import (
 	"time"
 
 	"github.com/ruoxizhnya/tellurion-contracts/domain/market"
+
+	"tellurion-data/internal/serving"
 )
 
-// ReadBars 实现 `serving.BarSource`。
+// ReadBars 实现 `serving.BarSource` 的**兼容读面**：不带 as_of 语义，返回
+// 窗口内全部行，可见时刻原样带回。G3 只读兼容端点走这条。
 //
 // 频率口径（`docs/dataflow.md` §1 注）：
 //   - `1d` 直读日线表（**不从分钟合成**，否则日线口径会随分钟完整度漂移）；
@@ -21,6 +24,8 @@ import (
 // **不做**「按 trade_date 推一个 15:00」的现场兜底：`ohlcv_daily_qfq` 的
 // 回填档位是 `created_at`（§6.4 第二档），现场推 15:00 会把「三天后才入库」
 // 的行说成「当天收盘就可见」——正是前视方向。
+//
+// 需要 PIT 过滤的调用方走 `ReadBarsAsOf`（供给面的唯一读法）。
 func (s *Store) ReadBars(ctx context.Context, symbols []string, from, to time.Time, frequency market.Frequency) ([]market.OHLCV, error) {
 	if len(symbols) == 0 {
 		return nil, nil
@@ -34,6 +39,27 @@ func (s *Store) ReadBars(ctx context.Context, symbols []string, from, to time.Ti
 	default:
 		return nil, fmt.Errorf("%w: %q (15m must be aggregated from 1m by the caller)", ErrUnsupportedFrequency, frequency)
 	}
+}
+
+// ReadBarsAsOf 实现 `serving.BarSource` 的**带闸门读面**（ADR-049 D1）：读窗口
+// 内的行，再按 `knowledge_time <= asOf` 过闸。
+//
+// 与 `ReadBars` 的唯一区别就是这道闸门；它**必须**给出 asOf——零值直接
+// `ErrPITAsOfRequired`，且**不发查询**（不读墙钟、不拿「现在」顶替）。
+// 被挡下的行（未来行 / 缺可见时刻）连同计数一起返回，调用方据此显式降级，
+// 不许当成「这几天没有数据」。
+//
+// 15m 同样拒绝：PIT 判据必须落在**输出粒度**上，半桶不得提前放行（聚合是
+// aggregator 的事，先聚合后过滤）。
+func (s *Store) ReadBarsAsOf(ctx context.Context, symbols []string, from, to time.Time, frequency market.Frequency, asOf time.Time) (serving.BarRead, error) {
+	if asOf.IsZero() {
+		return serving.BarRead{}, ErrPITAsOfRequired
+	}
+	bars, err := s.ReadBars(ctx, symbols, from, to, frequency)
+	if err != nil {
+		return serving.BarRead{}, err
+	}
+	return PITGate(bars, asOf)
 }
 
 func (s *Store) readDailyBars(ctx context.Context, symbols []string, from, to time.Time) ([]market.OHLCV, error) {

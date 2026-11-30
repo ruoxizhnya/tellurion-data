@@ -39,6 +39,13 @@ func (f *fakeBars) ReadBars(_ context.Context, symbols []string, from, to time.T
 	return out, nil
 }
 
+// ReadBarsAsOf 复用同一条取数腿并把计量按行数回报：本套件测的是 HTTP 面，
+// 闸门行为由 `internal/store.TestPITGate` 钉住。
+func (f *fakeBars) ReadBarsAsOf(ctx context.Context, symbols []string, from, to time.Time, frequency market.Frequency, asOf time.Time) (serving.BarRead, error) {
+	bars, err := f.ReadBars(ctx, symbols, from, to, frequency)
+	return serving.BarRead{Bars: bars, PIT: serving.PITReport{AsOf: asOf, Visible: len(bars)}}, err
+}
+
 type fakeUniverse struct {
 	symbols []string
 }

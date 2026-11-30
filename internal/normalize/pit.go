@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"github.com/ruoxizhnya/tellurion-contracts/domain/market"
+
+	"tellurion-data/internal/schema"
 )
 
 // ErrVisibleAtMissing 是 PIT 闸门的拒收信号：数据点缺可见时间点。
@@ -32,26 +34,28 @@ var ErrFrequencyMismatch = errors.New("normalize: bar frequency contradicts the 
 
 // VisibleAsOf 是 PIT 闸门：返回 `VisibleAt <= asOf` 的记录子集。
 //
-// 三条判据：
+// 判据**不在本包定义**：谓词是 `schema.KnowledgeTimeVisibleAsOf`（与 contracts
+// `market.OHLCV.VisibleBy` 同式），本函数只做三件事：
+//
 //  1. `asOf` 为零值 ⇒ 报错（调用方必须先给出物化上界，本函数不猜「现在」）；
-//  2. 任一条记录的 `VisibleAt` 为零值 ⇒ **整批拒收**（`ErrVisibleAtMissing`），
+//  2. 任一条记录缺 knowledge_time ⇒ **整批拒收**（`ErrVisibleAtMissing`），
 //     错误信息点名第一条违规记录；
-//  3. 过滤用 `VisibleAt.After(asOf)` 的否定式 —— 恰好等于 `asOf` 的记录**可见**
-//     （PIT 语义：可见时刻不晚于观察时刻）。
+//  3. 其余按同一谓词过滤 —— 恰好等于 `asOf` 的记录**可见**（PIT 语义：可见
+//     时刻不晚于观察时刻），`event_time`（`bar.Date`）**不参与**判定。
 //
 // 返回值是新切片，输入不被修改；顺序保持输入顺序（排序是调用方的事）。
 func VisibleAsOf(bars []market.OHLCV, asOf time.Time) ([]market.OHLCV, error) {
 	if asOf.IsZero() {
 		return nil, fmt.Errorf("normalize: visible-as-of requires a non-zero as_of")
 	}
-	for _, b := range bars {
-		if b.VisibleAt.IsZero() {
-			return nil, fmt.Errorf("%w: %s %s", ErrVisibleAtMissing, b.Symbol, b.Date.Format(time.RFC3339))
-		}
-	}
 	out := make([]market.OHLCV, 0, len(bars))
 	for _, b := range bars {
-		if !b.VisibleAt.After(asOf) {
+		// 双时点：event_time = Date（事实发生），knowledge_time = VisibleAt（可知）。
+		dt := schema.DualTime{EventTime: b.Date, KnowledgeTime: b.VisibleAt}
+		if !dt.Usable() {
+			return nil, fmt.Errorf("%w: %s %s", ErrVisibleAtMissing, b.Symbol, b.Date.Format(time.RFC3339))
+		}
+		if dt.VisibleAsOf(asOf) {
 			out = append(out, b)
 		}
 	}

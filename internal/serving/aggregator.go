@@ -121,9 +121,30 @@ func (a *Aggregator) Resolve(ctx context.Context, req ResolveRequest) (ResolveRe
 	// 空串不拼内容指纹：那是已登记版本才有的第四段。
 
 	source := sourceFrequency(req.Frequency)
-	bars, err := a.bars.ReadBars(ctx, symbols, req.From, req.To, source)
-	if err != nil {
-		return ResolveResult{}, fmt.Errorf("serving: read bars: %w", err)
+	// 读面 PIT 闸门（ADR-049 D1：可见性过滤的唯一执行点在 data 读面）。
+	//
+	// 源频率 = 目标频率（1d / 1m）时直接在读面过闸：拿到的已经是「as_of 可见」
+	// 的行，且被挡下的行数可数。15m 必须先聚合后过滤（半桶不得提前放行，见
+	// TestResolve_AggregatesBeforePITFiltering），那条路径读原样行、由下方
+	// `normalize.VisibleAsOf`（同一谓词）终审。
+	var bars []market.OHLCV
+	if source == req.Frequency {
+		read, err := a.bars.ReadBarsAsOf(ctx, symbols, req.From, req.To, source, req.AsOf)
+		if err != nil {
+			return ResolveResult{}, fmt.Errorf("serving: read bars: %w", err)
+		}
+		if read.PIT.DroppedUnknown > 0 {
+			// 缺 knowledge_time 的行已被读面排除并计数：不许当成「这几天没数据」。
+			return ResolveResult{}, fmt.Errorf("%w: %d row(s) dropped in %s..%s",
+				ErrPITKnowledgeTimeMissing, read.PIT.DroppedUnknown,
+				req.From.Format(time.RFC3339), req.To.Format(time.RFC3339))
+		}
+		bars = read.Bars
+	} else {
+		bars, err = a.bars.ReadBars(ctx, symbols, req.From, req.To, source)
+		if err != nil {
+			return ResolveResult{}, fmt.Errorf("serving: read bars: %w", err)
+		}
 	}
 	if source == req.Frequency {
 		if err := normalize.ValidateFrequency(bars, req.Frequency); err != nil {

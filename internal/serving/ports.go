@@ -82,5 +82,35 @@ type DataVersioner interface {
 // 频率口径：请求 15m 时 aggregator 读 1m 再聚合（15m 不物化）；请求 1d 时
 // 直接读日线表（不从分钟合成，避免日线口径随分钟数据完整度漂移）。
 type BarSource interface {
+	// ReadBars 是**兼容读面**（G3 只读兼容端点用的那条）：不带 as_of 语义，
+	// 返回窗口内全部行，可见时刻原样带回。PIT 判据不在这里，在 ReadBarsAsOf。
 	ReadBars(ctx context.Context, symbols []string, from, to time.Time, frequency market.Frequency) ([]market.OHLCV, error)
+	// ReadBarsAsOf 是**带 PIT 闸门的读面**（ADR-049 D1：可见性过滤的唯一执行点
+	// 在 data 读面）。按 `knowledge_time <= as_of` 过滤，缺 knowledge_time 的行
+	// 被排除并计数（见 PITReport）；as_of 零值 ⇒ 拒绝，不读墙钟。
+	ReadBarsAsOf(ctx context.Context, symbols []string, from, to time.Time, frequency market.Frequency, asOf time.Time) (BarRead, error)
+}
+
+// PITReport 是一次读面过闸的计量。
+//
+// 「被挡下的行」必须可数（ADR-049 D4 / V-23）：静默丢行等于把「未声明的
+// 可见性」当成「永远可见」。`Visible + Dropped()` 恒等于读面返回的行数。
+type PITReport struct {
+	// AsOf 是本次过闸用的观察时点（零值不可能出现在这里——零值在读面即被拒）。
+	AsOf time.Time
+	// Visible 是通过闸门的行数。
+	Visible int
+	// DroppedFuture 是 knowledge_time 晚于 as_of 被挡下的行数（正常的 PIT 行为）。
+	DroppedFuture int
+	// DroppedUnknown 是缺 knowledge_time 被挡下的行数（该行数据不可用）。
+	DroppedUnknown int
+}
+
+// Dropped 返回被闸门挡下的总行数（两项之和）。
+func (r PITReport) Dropped() int { return r.DroppedFuture + r.DroppedUnknown }
+
+// BarRead 是一次带 PIT 闸门的读面结果：过闸后的行 + 计量。
+type BarRead struct {
+	Bars []market.OHLCV
+	PIT  PITReport
 }

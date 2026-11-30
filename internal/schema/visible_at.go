@@ -1,6 +1,10 @@
 package schema
 
-import "strings"
+import (
+	"errors"
+	"strings"
+	"time"
+)
 
 // 本文件是 `docs/db-schema.md` §6.2 那条「三个集合」的代码化版本。
 //
@@ -151,6 +155,67 @@ func canonicalTable(table string) string {
 		}
 	}
 	return t
+}
+
+// ─── 双时点（I-V23.P1 / ADR-049） ──────────────────────────────
+//
+// 每个数据点在 schema 层同时携带两条时间轴：
+//   - `EventTime`：事实发生时间（日线 `trade_date`、分钟 `ts`、公告 `ann_time`、
+//     宏观观测期…）；
+//   - `KnowledgeTime`：可知时间 —— **就是 `visible_at` 列的口径**，不另建列
+//     （同表两个锚点必漂，见 A 集注释与 `docs/db-schema.md` §6.2）。
+//
+// 「怎么算可见」与「判可见」都在 contracts `domain/market/visibility.go`
+// 定义一次（`DailyVisibleAt` / `IntradayVisibleAt` / `OHLCV.VisibleBy`），
+// 本文件只把两条轴结构化并给出 data 侧的同一谓词——**不另造一套可见性语义**。
+
+// ErrKnowledgeTimeMissing 是「数据点缺可知时间」的拒收信号。
+//
+// 未声明的可见性是泄漏，不是「永远可见」：缺 `knowledge_time` 的数据点
+// 建不出 `DualTime`，读面也判它不可见（fail-closed）。
+var ErrKnowledgeTimeMissing = errors.New("schema: data point has no knowledge_time")
+
+// DualTime 是数据点的双时点。零值不可用（`Usable` 为 false）。
+type DualTime struct {
+	// EventTime 是事实发生时间。它**只被携带，不参与可见性判定**。
+	EventTime time.Time
+	// KnowledgeTime 是可知时间（= `visible_at` 列）。
+	KnowledgeTime time.Time
+}
+
+// NewDualTime 构造双时点。缺 `knowledge_time` ⇒ `ErrKnowledgeTimeMissing`。
+//
+// `event_time` 允许零值：有些数据点没有可表达的事实发生时刻，它不影响
+// 可用性；决定可用性的只有 `knowledge_time`。
+func NewDualTime(eventTime, knowledgeTime time.Time) (DualTime, error) {
+	if knowledgeTime.IsZero() {
+		return DualTime{}, ErrKnowledgeTimeMissing
+	}
+	return DualTime{EventTime: eventTime, KnowledgeTime: knowledgeTime}, nil
+}
+
+// Usable 报告该数据点能不能被当作可用数据：只有 `knowledge_time` 非零才可用。
+func (d DualTime) Usable() bool { return !d.KnowledgeTime.IsZero() }
+
+// VisibleAsOf 是 PIT 判定：`knowledge_time <= as_of` 才可见。
+//
+// 它只转发到 `KnowledgeTimeVisibleAsOf`，**不读 `event_time`**：日线在 as_of
+// 之前发生、却在 as_of 之后才入库的行必须被挡下（这正是前视函数的方向）。
+func (d DualTime) VisibleAsOf(asOf time.Time) bool {
+	return KnowledgeTimeVisibleAsOf(d.KnowledgeTime, asOf)
+}
+
+// KnowledgeTimeVisibleAsOf 是 data 侧唯一的 PIT 谓词。
+//
+// 口径与 contracts `market.OHLCV.VisibleBy` 同式（`TestPITSemantics` 用真值表
+// 逐点对账）：零值 `knowledge_time` 恒不可见；`as_of` 零值同样恒不可见
+// （不猜「现在」，宽默认值等于把未知当成可见）。比较的是**瞬间**而不是墙钟，
+// 因此带任意 Location 的时刻都等价于 UTC 下的同一时刻。
+func KnowledgeTimeVisibleAsOf(knowledge, asOf time.Time) bool {
+	if knowledge.IsZero() {
+		return false
+	}
+	return !knowledge.After(asOf)
 }
 
 // VisibleAtStatements 返回 A 集 12 张表的加列语句（§6.5 D1）。

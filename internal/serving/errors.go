@@ -40,4 +40,9 @@ var (
 	// ErrExportConflict 是同一 `export_id` 下出现不同字节。导出物不可变
 	// （`ADR-042` D6）：内容变了必须是新 id，绝不覆盖已有对象。
 	ErrExportConflict = errors.New("serving: export object already exists with different content")
+	// ErrPITKnowledgeTimeMissing 是读面报「有行缺 knowledge_time」时的 fail-closed
+	// 信号。这些行已被读面排除**并计数**（`store.PITReport.DroppedUnknown`）——
+	// 数据不可用就要显式失败，不许把它们当成「没有这一天」
+	// （ADR-049 D4：缺时点/降级必须显式）。
+	ErrPITKnowledgeTimeMissing = errors.New("serving: bar source returned rows without knowledge_time")
 )

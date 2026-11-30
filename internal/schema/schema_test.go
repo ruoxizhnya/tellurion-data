@@ -4,7 +4,9 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/ruoxizhnya/tellurion-contracts/domain/market"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -18,24 +20,149 @@ func TestASet_IsExactlyTheTwelveDeclaredTables(t *testing.T) {
 	}, ASetTables())
 }
 
-// 每个 A 集成员都要有两条加列语句（market.\* 目标 + public.\* 今天），
-// 且列**可空**：出现 NOT NULL 或 DEFAULT 就是把「不知道」写成一个值。
-func TestVisibleAt_AddsNullableColumnForEveryASetTable(t *testing.T) {
-	stmts := VisibleAtStatements()
-	require.Len(t, stmts, len(ASetTables())*2)
+// TestVisibleAt 是 `I-V23.P1` / `E-V23-3` 的判据（`go test ./internal/schema -run TestVisibleAt -v`）。
+//
+// 两条腿：
+//   - 物理列：A 集 12 张表都加 `visible_at`，可空、无默认（既有断言，原样保留）；
+//   - 双时点：每个数据点同时携带 event_time（事实发生）与 knowledge_time
+//     （可知时间 = `visible_at` 列口径），**缺 knowledge_time 的数据点不可用**。
+func TestVisibleAt(t *testing.T) {
+	// 每个 A 集成员都要有两条加列语句（market.\* 目标 + public.\* 今天），
+	// 且列**可空**：出现 NOT NULL 或 DEFAULT 就是把「不知道」写成一个值。
+	t.Run("adds a nullable column for every a-set table", func(t *testing.T) {
+		stmts := VisibleAtStatements()
+		require.Len(t, stmts, len(ASetTables())*2)
 
-	for _, table := range ASetTables() {
-		target := "ALTER TABLE IF EXISTS market." + table + " ADD COLUMN IF NOT EXISTS visible_at TIMESTAMPTZ"
-		today := "ALTER TABLE IF EXISTS public." + table + " ADD COLUMN IF NOT EXISTS visible_at TIMESTAMPTZ"
-		assert.Contains(t, stmts, target, "market.* 目标侧缺列：%s", table)
-		assert.Contains(t, stmts, today, "public.* 今天侧缺列：%s", table)
+		for _, table := range ASetTables() {
+			target := "ALTER TABLE IF EXISTS market." + table + " ADD COLUMN IF NOT EXISTS visible_at TIMESTAMPTZ"
+			today := "ALTER TABLE IF EXISTS public." + table + " ADD COLUMN IF NOT EXISTS visible_at TIMESTAMPTZ"
+			assert.Contains(t, stmts, target, "market.* 目标侧缺列：%s", table)
+			assert.Contains(t, stmts, today, "public.* 今天侧缺列：%s", table)
+		}
+		for _, s := range stmts {
+			assert.NotContains(t, strings.ToUpper(s), "NOT NULL",
+				"visible_at 必须可空（§6.5 D1）：%s", s)
+			assert.NotContains(t, strings.ToUpper(s), "DEFAULT",
+				"visible_at 不许设默认值（默认值 = 把不知道写成一个时刻）：%s", s)
+		}
+	})
+
+	// 双时点必须**两轴并存**：event_time 与 knowledge_time 各自保留，不许压成一列。
+	t.Run("carries event time and knowledge time as two axes", func(t *testing.T) {
+		event := time.Date(2026, 1, 15, 0, 0, 0, 0, time.UTC)     // trade_date
+		knowledge := time.Date(2026, 1, 15, 7, 0, 0, 0, time.UTC) // 北京 15:00 可见
+
+		dt, err := NewDualTime(event, knowledge)
+		require.NoError(t, err)
+		assert.Equal(t, event, dt.EventTime, "event_time 必须原样保留")
+		assert.Equal(t, knowledge, dt.KnowledgeTime, "knowledge_time = visible_at 口径")
+		assert.True(t, dt.Usable())
+	})
+
+	// 缺 knowledge_time 的数据点不得被当作可用（fail-closed）：构造即拒，
+	// 零值对象也不可用；只有 event_time 时同样不可用。
+	t.Run("missing knowledge time is never usable", func(t *testing.T) {
+		event := time.Date(2026, 1, 15, 0, 0, 0, 0, time.UTC)
+
+		_, err := NewDualTime(event, time.Time{})
+		require.ErrorIs(t, err, ErrKnowledgeTimeMissing,
+			"缺 knowledge_time 必须在构造处拒收，不许返回一个「看起来能用」的点")
+
+		var zero DualTime
+		assert.False(t, zero.Usable(), "零值双时点不可用")
+		assert.False(t, zero.VisibleAsOf(time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)),
+			"零值双时点在任何 as_of 下都不可见")
+
+		onlyEvent := DualTime{EventTime: event}
+		assert.False(t, onlyEvent.Usable(), "只有 event_time 的数据点不可用")
+		assert.False(t, onlyEvent.VisibleAsOf(event.Add(time.Hour)),
+			"event_time 不许顶替 knowledge_time 判可见")
+	})
+
+	// 可见性只由 knowledge_time 决定：同一 event_time 下 knowledge_time 不同，
+	// 判定必须不同（这条是「禁止再用 event_time 判可见性」的正面证据）。
+	t.Run("event time never decides visibility", func(t *testing.T) {
+		event := time.Date(2026, 1, 15, 0, 0, 0, 0, time.UTC)
+		asOf := time.Date(2026, 1, 15, 7, 0, 0, 0, time.UTC) // 恰好 = 收盘可见时刻
+
+		beforeClose, err := NewDualTime(event, asOf.Add(-time.Minute))
+		require.NoError(t, err)
+		afterClose, err := NewDualTime(event, asOf.Add(time.Minute))
+		require.NoError(t, err)
+
+		assert.True(t, beforeClose.VisibleAsOf(asOf), "event_time 相同、knowledge_time 早 ⇒ 可见")
+		assert.False(t, afterClose.VisibleAsOf(asOf), "event_time 相同、knowledge_time 晚 ⇒ 不可见")
+	})
+}
+
+// TestPITSemantics 是 `I-V30.P2` / `E-V30-3` 的判据（`go test ./internal/schema -run TestPITSemantics -v`）。
+//
+// 它钉住三件事：
+//   - **只有一个谓词**：`knowledge_time <= as_of` 的语义与 contracts 的
+//     `market.OHLCV.VisibleBy` 逐点一致（data 不另造一套可见性语义）；
+//   - **边界**：恰好等于 as_of 可见，晚 1ns 不可见；零值一律不可见；
+//   - **时间轴是瞬间而不是墙钟**：同一瞬间的不同 Location 判定必须一致。
+func TestPITSemantics(t *testing.T) {
+	asOf := time.Date(2026, 1, 15, 7, 0, 0, 0, time.UTC) // 北京 15:00
+
+	// 真值表：knowledge_time 相对 as_of 的五个位置 × 零值。
+	vectors := []struct {
+		name      string
+		knowledge time.Time
+		want      bool
+	}{
+		{"far before", asOf.Add(-24 * time.Hour), true},
+		{"just before", asOf.Add(-time.Nanosecond), true},
+		{"exactly at as_of", asOf, true},
+		{"just after", asOf.Add(time.Nanosecond), false},
+		{"far after", asOf.Add(24 * time.Hour), false},
+		{"missing knowledge time", time.Time{}, false},
 	}
-	for _, s := range stmts {
-		assert.NotContains(t, strings.ToUpper(s), "NOT NULL",
-			"visible_at 必须可空（§6.5 D1）：%s", s)
-		assert.NotContains(t, strings.ToUpper(s), "DEFAULT",
-			"visible_at 不许设默认值（默认值 = 把不知道写成一个时刻）：%s", s)
-	}
+
+	t.Run("agrees with the contracts predicate", func(t *testing.T) {
+		for _, v := range vectors {
+			t.Run(v.name, func(t *testing.T) {
+				ref := market.OHLCV{VisibleAt: v.knowledge}.VisibleBy(asOf)
+				got := KnowledgeTimeVisibleAsOf(v.knowledge, asOf)
+				assert.Equal(t, v.want, got)
+				assert.Equal(t, ref, got, "data 的谓词必须与 contracts 的 VisibleBy 同式")
+				assert.Equal(t, ref, DualTime{KnowledgeTime: v.knowledge}.VisibleAsOf(asOf))
+			})
+		}
+	})
+
+	// 零值 as_of ⇒ 一律不可见（不猜「现在」）；这条与 normalize / store 的
+	// 「零 as_of 直接报错」互补：谓词侧也不给一个「宽」的默认值。
+	t.Run("zero as_of rejects everything", func(t *testing.T) {
+		assert.False(t, KnowledgeTimeVisibleAsOf(asOf, time.Time{}))
+	})
+
+	// 判据在 UTC 下成立 = 比较的是**瞬间**：同一瞬间写在不同 Location 必须同解，
+	// 而「同一墙钟、不同时区」必须异解。按墙钟比较的实现在这里就会红。
+	t.Run("compares instants across timezones", func(t *testing.T) {
+		shanghai := time.Date(2026, 1, 15, 15, 0, 0, 0, market.AsiaShanghai)
+		require.True(t, shanghai.Equal(asOf), "前提：北京 15:00 == UTC 07:00")
+
+		assert.True(t, KnowledgeTimeVisibleAsOf(shanghai, asOf), "同一瞬间、不同 Location ⇒ 可见")
+		assert.True(t, KnowledgeTimeVisibleAsOf(asOf, shanghai), "as_of 换 Location 不影响判定")
+
+		// 同墙钟异时区 = 不同瞬间 ⇒ 不可见（墙钟比较会误判成可见）。
+		sameWallClockUTC := time.Date(2026, 1, 15, 15, 0, 0, 0, time.UTC)
+		assert.False(t, KnowledgeTimeVisibleAsOf(sameWallClockUTC, shanghai))
+	})
+
+	// event_time 只被携带，不参与判定：把 event_time 挪到 as_of 之后，
+	// 只要 knowledge_time 已到，判定仍然是「可见」。
+	t.Run("event time is not consulted", func(t *testing.T) {
+		dtStart, err := NewDualTime(asOf.Add(-48*time.Hour), asOf.Add(-time.Hour))
+		require.NoError(t, err)
+		dtEnd, err := NewDualTime(asOf.Add(48*time.Hour), asOf.Add(-time.Hour))
+		require.NoError(t, err)
+
+		assert.True(t, dtStart.VisibleAsOf(asOf))
+		assert.True(t, dtEnd.VisibleAsOf(asOf),
+			"event_time 跑到 as_of 之后也不改变判定：可见性只看 knowledge_time")
+	})
 }
 
 // B 集必须被**明确承认为** as_of，而不是「看起来像」；且不许给它加新列。

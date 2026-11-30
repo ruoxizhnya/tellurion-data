@@ -60,6 +60,13 @@ func (f *fakeLegacy) ReadBars(_ context.Context, symbols []string, _, _ time.Tim
 	return f.bars[symbols[0]], nil
 }
 
+// ReadBarsAsOf 只为满足端口：G3 兼容面走 ReadBars，不做 PIT 过滤
+// （见 `legacy_read.go` 头注释：兼容面不带 as_of 语义）。
+func (f *fakeLegacy) ReadBarsAsOf(_ context.Context, symbols []string, from, to time.Time, frequency market.Frequency, _ time.Time) (serving.BarRead, error) {
+	bars, err := f.ReadBars(context.Background(), symbols, from, to, frequency)
+	return serving.BarRead{Bars: bars}, err
+}
+
 func (f *fakeLegacy) TradingDays(_ context.Context, _, _ time.Time) ([]time.Time, error) {
 	return f.calendar, nil
 }
