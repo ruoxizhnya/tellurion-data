@@ -222,3 +222,19 @@ sha256 (before)   : 8D763086029D947D8CA8CCCE231FE02498368340A6C6227157F5DE5F7C4A
 sha256 (restore)  : 8D763086029D947D8CA8CCCE231FE02498368340A6C6227157F5DE5F7C4AA88B
 byte-identical    : True
 exit code         : 0   (expected 0)
+
+=== W1-00 门禁自检 / mutation #10（R-C 收敛为按文件：跨文件不互斥、单文件互斥） ===
+time (local)      : 2026-12-01
+动机              : R-C 原来按全仓判 none，导致 A 会话声明「本文件无产物类验收」会顶掉 B 会话的真实
+                    `[R]` 证据（实例：core 的 E-V09-4 有完整产物却只能登记进 `[T]`）。改为按文件判。
+注入 A            : 新建 COVERAGE.d/zz-none.md 写 `[R] none —— 本文件无产物类验收，原因：注入用临时文件`，
+                    另一文件 d-02-hypertable-boot.md 仍登记 E-V04-3（`[R]`，产物齐全）
+  exit code       : 0   (expected 0) —— 跨文件不互斥，判 PASS
+注入 B            : 同一文件里再加一条 `- E-V04-3`（none 与 `[R]` 并存）
+  exit code       : 1   (expected non-zero)
+  failure         : FAIL —— R-C：zz-none.md 在同一个文件里既声明 none 又登记了 `[R]/[Q]` 条目 [E-V04-3]
+restore           : 删除注入文件，未改动任何既有登记文件
+sha256 (before)   : 061A83BC462872FC643B261E02DB2AE6BEF64B1DDD6C7658CA94B4EE5512C3EC
+sha256 (restore)  : 061A83BC462872FC643B261E02DB2AE6BEF64B1DDD6C7658CA94B4EE5512C3EC
+byte-identical    : True
+exit code         : 0   (expected 0)

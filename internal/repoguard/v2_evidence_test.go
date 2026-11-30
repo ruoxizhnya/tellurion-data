@@ -18,9 +18,11 @@ package repoguard
 //	R-A  COVERAGE.md 必须存在且指向 COVERAGE.d/，且自身不写登记条目；COVERAGE.d/ 至少一个 *.md。
 //	R-B  `[R]/[Q]` 登记的每个 E-ID 必须有目录，且至少一个 *.md / *.csv / metrics.json
 //	     （文件内出现该 E-ID 字样）与非空 mutation.log，否则红；
-//	R-C  声明 none 时必须在同一文件写明「理由」，且全仓不得同时有 `[R]/[Q]` 条目；
-//	     本仓任何入库的 E-* 目录都必须显式登记（`[T]` 存量也要逐条列），未登记即 R-D 红；
-//	R-D  存在 E-* 目录却没登记 ⇒ 恒红（空目录在 R-B 已先红）；
+//	R-C  none 只约束**本文件**：声明时必须在同一文件写清原因，且本文件的 `[R]/[Q]` 段不得
+//	     同时有条目；不同文件之间互不影响（A 会话「无产物类验收」不该拦 B 会话登记真实 `[R]`，
+//	     按全仓判会逼人把真产物降级进 `[T]`，那是假账）；
+//	R-D  存在 E-* 目录却没登记 ⇒ 恒红（空目录在 R-B 已先红）—— 登记可以是 `[R]/[Q]` 或 `[T]`，
+//	     但 `[T]` 存量也要逐条列，别指望「扫到就算登记」；
 //	R-E  mutation.log 必须同时含四要素 —— 改坏后的失败证据（非零 exit + FAIL/failing）、
 //	     还原前后的两处 SHA256、逐字节一致的声明、复绿的退出码（exit 0），缺任一即红。
 //	     理由：「只写一句声称通过」的破坏验证等于没有验证。确实未开工的条目走另一条出口 ——
@@ -62,6 +64,10 @@ var v2EIDPattern = regexp.MustCompile(`E-[A-Z][0-9]+-[0-9]+`)
 
 // v2IndexEntryPattern 命中「索引文件里写登记条目」的形态（`- E-V05-1 …`）。
 var v2IndexEntryPattern = regexp.MustCompile("(?m)^\\s*[-*]\\s*`?E-[A-Z][0-9]+-[0-9]+")
+
+// v2NoneLinePattern 命中显式的 none 声明行，理由写在同一条破折号之后：
+// `[R] none —— 本文件无产物类验收，原因：…`
+var v2NoneLinePattern = regexp.MustCompile(`(?i)^\[r\]\s*none\b\s*[—\-:：]*\s*(.*)$`)
 
 // R-E 的四个要素各自的识别式（按语义认，不绑定某一种排版：
 // core 的 W0 日志写 `→ exit 1` 或 `退出码：0`，data 的日志写 `exit code : 1`，三者都算）。
@@ -105,8 +111,9 @@ type v2Merged struct {
 
 // v2NoneDecl 是一条 none 声明。
 type v2NoneDecl struct {
-	file   string
-	reason string
+	file     string
+	reason   string
+	products []string // 本文件 `[R]/[Q]` 段同时登记的条目（非空即本文件自相矛盾）
 }
 
 func TestV2Evidence(t *testing.T) {
@@ -187,7 +194,7 @@ func v2MergeCoverage(t *testing.T, files []v2CoverageFile) v2Merged {
 	for _, f := range files {
 		products, tests, none, reason := v2ParseCoverage(f.text)
 		if none {
-			reg.none = append(reg.none, v2NoneDecl{file: f.name, reason: reason})
+			reg.none = append(reg.none, v2NoneDecl{file: f.name, reason: reason, products: products})
 		}
 		for _, id := range products {
 			reg.products = append(reg.products, id)
@@ -239,12 +246,24 @@ func v2ParseCoverage(text string) (products, tests []string, none bool, reason s
 		}
 		switch section {
 		case v2SecProduct:
+			if m := v2NoneLinePattern.FindStringSubmatch(line); m != nil {
+				none = true
+				if rest := strings.TrimSpace(m[1]); rest != "" {
+					reasonLines = append(reasonLines, rest)
+				}
+				continue
+			}
 			if !none && strings.EqualFold(line, "none") {
 				none = true
 				continue
 			}
-			// `none` 之后的一切文字都是理由（理由里会点名 E-ID，不能再当登记项）。
+			// `none` 之后：带 E-ID 的条目行仍按条目算（同一文件里 none 与 [R] 并存要能被抓住），
+			// 其余文字算理由（理由里会行内点名 E-ID，那不算条目）。
 			if none {
+				if (strings.HasPrefix(line, "-") || strings.HasPrefix(line, "*")) && v2EIDPattern.MatchString(line) {
+					products = append(products, v2EIDPattern.FindString(line))
+					continue
+				}
 				reasonLines = append(reasonLines, line)
 				continue
 			}
@@ -341,15 +360,19 @@ func v2CheckTestEvidence(t *testing.T, root string, reg v2Merged) {
 	}
 }
 
-// v2CheckNoneDeclaration 落实 R-C：none 必须有理由，且全仓不得同时有 `[R]/[Q]` 条目。
+// v2CheckNoneDeclaration 落实 R-C，**按文件**判：none 只约束它所在的这一个文件。
+//
+// 多个会话各写一份登记，A 会话「本文件无产物类验收」跟 B 会话有 `[R]` 证据毫不相干；
+// 按全仓判会逼人把真实的 `[R]` 产物降级进 `[T]`（实例：E-V09-4），那才是假账。
 func v2CheckNoneDeclaration(t *testing.T, reg v2Merged) {
 	t.Helper()
 	for _, decl := range reg.none {
-		if decl.reason == "" || !strings.Contains(decl.reason, "理由") {
-			t.Errorf("R-C 失败：%s 声明 none 后必须紧跟「理由：…」说明本仓为何没有 `[R]/[Q]` 产物类验收，当前为空或缺「理由」标记", decl.file)
+		reason := decl.reason
+		if reason == "" || (!strings.Contains(reason, "理由") && !strings.Contains(reason, "原因")) {
+			t.Errorf("R-C 失败：%s 声明 none 后必须写清原因 —— 用 `[R] none —— 本文件无产物类验收，原因：…` 这种显式形式，或另起一行 `理由：…`；当前为空或缺「理由/原因」标记", decl.file)
 		}
-		if len(reg.products) > 0 {
-			t.Errorf("R-C 失败：%s 声明 none，但全仓仍有 `[R]/[Q]` 登记 %v —— 二者互斥（none 只约束产物类，`[T]` 存量不受影响）", decl.file, reg.products)
+		if len(decl.products) > 0 {
+			t.Errorf("R-C 失败：%s 在同一个文件里既声明 none 又登记了 `[R]/[Q]` 条目 %v —— 单文件内二者互斥（不同文件之间互不影响）", decl.file, decl.products)
 		}
 	}
 }
