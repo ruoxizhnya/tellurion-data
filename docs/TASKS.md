@@ -74,6 +74,19 @@ verified-by: 2026-11-30 指数成分历史回填（`DATA-INDEX-CONSTITUENTS-HIST
 - **P1c 退市标的**：本仓端点与退市数据（343 行）已具备，证据责任在 core（`tellurion:CORE-V2-P1C-DELISTED-UNIVERSE`），本仓不重复立单。
 - **不做**：计算因子、写生产缓存、存回测结果（目标 §4 明写「不计算因子、不写生产缓存」）。
 
+### DATA-V2-DATASET-IDENTITY-READ · 按 `dataset_hash` 查已登记数据集身份（只读）[P2] ⏸
+
+> 档 5（v2 门禁）· 来源：`tellurion-docs:docs/adr/adr-043-provenance-readsurface-freeze-and-dataset-identity-openness.md`（ADR-043 D3：版本归 data、状态由消费者派生、core 读面不加字段）· 互指：`tellurion:docs/TASKS.md` → `CORE-V2-P1A-DATA-VERSION-READSTATUS`（同批改判为派生口径 + 冻结守卫）
+
+- **① 目标**：给机器（报表 / agent）一条**按 `dataset_hash` 查身份**的只读通道，返回该数据集**当时登记**的 `data_version` 与 `data_version_registered`；不返回 bar 数据，不新建 Manifest 表。
+- **② 上下文（实测 2026-12-01）**：`data_version` 的形状判据唯一在本仓 `internal/serving/version.go` 的 `IsRegisteredDataVersion`；导出面已按形状派生 `data_version_registered`（`internal/serving/export.go`，不落库）。今天按 hash 的唯一读面是 `GET /datasets/{hash}/export`（`internal/httpapi/server.go`），它走 `agg.Snapshot(hash)` **重新物化当前库内数据** —— 数据被订正后旧 hash 不再可复算，因此**不能**冒充历史 run 的身份查询。core 的 provenance 读面 15 键不含版本，且 ADR-043 已裁决不再加。
+- **③ 要求**：① `resolve` 成功时把 `(dataset_hash, data_version, data_version_registered, resolved_at)` 登记为**只读身份记录**（存储形态施工时定，优先复用现有导出对象 / 轻量索引，不新建 Manifest 表、不新建版本表）；② 新增只读面（如 `GET /datasets/{hash}/identity`）返回登记值；未登记 ⇒ 404 稳定码 `dataset_identity_not_registered`，**不**现算当前库冒充历史；③ 只读、幂等、不写生产缓存；④ 形状判据复用 `IsRegisteredDataVersion`，不另定义第二套。
+- **④ 约束与非目标**：不把状态写进 core 读面；不改 `DatasetSnapshotInput` / hash 算法；不为「看起来完整」回填历史 run；不把导出包（bar 数据）当身份查询用。
+- **⑤ 验收**（可机械执行）：① 同一 `resolve` 后按 hash 查回同值；② 改一行行情后，**旧 hash 的 identity 仍返回旧值**（登记即事实），新 hash 返回新值；③ 破坏验证：去掉登记改为现算当前库 ⇒ 用例 ② 红，还原 ⇒ 绿；④ 未登记 hash ⇒ 404 `dataset_identity_not_registered`（不 500、不返回空对象冒充）。
+- **⑥ 边界**：本仓的登记与只读面；core 只消费不回写；报表 / agent 的派生逻辑归各自仓。
+- **重开条件**：出现真实机器消费者（报表或 agent 要按数据版本状态过滤 run / 判定该 run 的重放资格），且 ADR-043 的现有派生路径（run 日志 + data 导出）不足以回答。
+- **最近复核（2026-12-01，立单时）**：重开条件不成立 —— 12 仓台账中无「按数据版本过滤 run」的需求；core `CORE-V2-P1A-DATA-VERSION-READSTATUS` 已按 ADR-043 改判为派生 + 守卫，不再要求本仓先提供读面。
+
 #### 2026-11-13 五角审查 · 档 4 / 档 5（已收口）
 
 > `DATA-CI-GATES` 与 `DATA-ROUTE-COUNT-CLARIFY` 均已 ✅（2026-11-13），原文与施工记录在归档「2026-11-13 收口」节，索引见归档顶部检索表。
