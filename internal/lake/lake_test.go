@@ -176,6 +176,15 @@ func sortedCopy(rows []Row) []Row {
 	return out
 }
 
+// reversedRows 返回倒序副本：用于「入行顺序不影响内容 hash」的判据。
+func reversedRows(rows []Row) []Row {
+	out := make([]Row, len(rows))
+	for i := range rows {
+		out[len(rows)-1-i] = rows[i]
+	}
+	return out
+}
+
 // rewriteManifest 读 manifest、改字段、写回去（模拟被篡改的 manifest）。
 func rewriteManifest(t *testing.T, path string, mutate func(*Manifest)) {
 	t.Helper()

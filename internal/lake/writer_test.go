@@ -69,6 +69,37 @@ func TestParquetRoundTrip(t *testing.T) {
 	t.Logf("E-V04-1 往返：rows=%d data_bytes=%d partition=%s/%s_%s hash=%s",
 		first.RowCount, first.DataBytes, first.Partition.Dataset, first.Partition.From, first.Partition.To, first.ContentHash)
 
+	// 排序确定性（E-V04-1 自己的判据，不借 TestLifecycle 兜底）：同一批行换入行顺序，
+	// 写出的内容 hash 与分区坐标必须一模一样。
+	//
+	// 显式倒序而不是「随便打乱」：夹具本身已按 (trade_date, symbol, visible_at) 排好，
+	// 倒序保证入行顺序一定与排序结果不同。少了这一段，删掉写侧的 `sortRows` 时
+	// 本用例会存活（夹具已有序 ⇒ 排不排序都同 hash），等于 E-V04-1 全绿也不构成
+	// 「排序确定」的证据。
+	reversed := reversedRows(rows)
+	if reversed[0] == rows[0] {
+		t.Fatalf("倒序后首行没变，排序判据会失效: %+v", rows[0])
+	}
+	reorderedRoot := t.TempDir()
+	reordered, err := NewWriter(reorderedRoot).Write(Snapshot{
+		SchemaVersion: SchemaVersion,
+		Dataset:       realDataset,
+		Rows:          reversed,
+	})
+	if err != nil {
+		t.Fatalf("倒序写失败: %v", err)
+	}
+	if reordered.ContentHash != first.ContentHash {
+		t.Fatalf("入行顺序改变了内容 hash: sorted=%s reversed=%s", first.ContentHash, reordered.ContentHash)
+	}
+	if reordered.Partition != first.Partition {
+		t.Fatalf("入行顺序改变了分区坐标: sorted=%+v reversed=%+v", first.Partition, reordered.Partition)
+	}
+	if reordered.RowCount != first.RowCount || reordered.DataBytes != first.DataBytes {
+		t.Fatalf("入行顺序改变了落湖形状: sorted=(%d,%d) reversed=(%d,%d)",
+			first.RowCount, first.DataBytes, reordered.RowCount, reordered.DataBytes)
+	}
+
 	// 读回：复算 hash 必须等于 manifest 登记值，行逐字节一致
 	readBack, err := ReadHeap(manifestPathOf(firstRoot, first))
 	if err != nil {

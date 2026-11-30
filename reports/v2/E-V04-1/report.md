@@ -33,6 +33,10 @@ E-V04-1 往返：rows=5000 data_bytes=180899
 
 - 三次取值一致：① 第一次写的 `ContentHash`；② 堆读复算的 hash（`verifyRows` 内部，不一致即报 `ErrHashMismatch`）；
   ③ 把读回的行写到新根目录得到的 `ContentHash`。三次相等，且分区坐标与行数也相同。
+- **排序确定性（2026-12-01 出口复核整改补的判据）**：同一批行**倒序**入湖（`reversedRows`，先断言倒序首行确实变了），
+  写出的内容 hash、分区坐标、行数、落湖字节数与正序完全一致。补这条的理由：原判据只比「同一输入三次写同 hash」，
+  而夹具本身已有序 ⇒ 删掉写侧 `sortRows` 时 E-V04-1 仍会绿（复核 M4 实测的变异存活）。补丁后删 `sortRows`
+  由 E-V04-1 **自己**变红（`mutation.log` 第 5 节）。
 - **manifest 行数 == Parquet 行数**：用例独立 `parquet.OpenFile` 打开数据文件数 `NumRows()`，与 manifest 对账（不借读面的结论）。
 - 读回的行与写入的行逐字节相等（浮点按 IEEE-754 位模式比，`-0.0`/NaN 也能判出差异）。
 
@@ -96,6 +100,8 @@ E-V04-1 读耗时（含 hash 复算）：heap=6.5188ms mmap=6.6972ms
 - `mutation.log` 下半部分两轮：① `reader.go` 的 hash 比较 `!=` → `==`，`TestParquetRoundTrip` 变红（exit 1），
   逐字节还原后复绿（exit 0）；② `reader_mmap.go` 的 mmap 解码长度减 1，`TestMmapEquivalence` 变红（exit 1），
   逐字节还原后复绿（exit 0）。四要素（非零 exit + FAIL、还原前后两处 sha256、逐字节一致声明、复绿 exit 0）齐全。
+- `mutation.log` 第 5 节（出口复核整改）：删掉 `writer.go` 的 `sortRows(rows)` → `TestParquetRoundTrip` exit 1
+  （`入行顺序改变了内容 hash`），逐字节还原后 exit 0；证明排序确定性的红落在 E-V04-1 自己身上。
 - 门禁实跑：`go build ./...` = 0、`go vet ./...` = 0、`go test ./... -count=1` = 0；
   `internal/lake` 包覆盖率 **83.2%**（仓门 54%）；`go test ./internal/repoguard -run TestV2Evidence -v` 绿。
 - `tools/deps.go`（ADR-051 D5 的 tidier 锚点）已删除：`internal/lake` 真正 import parquet-go 后锚点不再需要，
@@ -124,5 +130,5 @@ E-V04-1 读耗时（含 hash 复算）：heap=6.5188ms mmap=6.6972ms
 | unix mmap 路径的**实测** | `mmap_unix.go` 已实现并参与编译（CI ubuntu 上 `go vet` / `go test` 会覆盖它），本机无 unix 环境，没有 `BenchmarkMmapRead` 的 unix 数字 | 有 unix 机器（或 CI bench）时补跑同一命令 |
 | Windows `-race` | 未执行（本机 `CGO_ENABLED=0`，`-race` 不可用）；CI 的 `-race` 在 ubuntu 上跑 unix 路径 | CI 结果为准 |
 | Parquet 导出的服务面（`internal/serving/export.go`） | 未做 | D-04（`I-V04.P5`） |
-| 生命周期（保留/压缩/归档） | 未做 | D-05（`I-V04.P6`） |
+| 生命周期（保留/压缩/归档） | 已由 D-05 交付（2026-12-01）：见 `E-V04-4/lifecycle.md` 与 `internal/lake/lifecycle.go` | — |
 | 两态身份（`DatasetIdentity` / `dataset_snapshot_hash` 与 lake 对账） | 未做 | D-03（`I-V04.P4`） |

@@ -156,3 +156,35 @@ reader_mmap.go 各两处）还原后与基线逐字节一致。本日志不覆�
 还原后与基线逐字节一致并复绿。零残留与零写入两条判据由用例自身断言（预检临时目录在
 成功/失败两条路径都断言为空；反向导出 / 反向导入前后 lake 根的文件数与字节数不变）。
 
+## 5. 排序确定性判据补齐（2026-12-01，W1 出口复核整改）
+
+动机：W1 出口复核（`tellurion:reports/v2-0-w1-exit-recheck-2026-12-01.md` §3 M4）删掉
+`internal/lake/writer.go` 的 `sortRows(rows)` 后，**E-V04-1 主判据仍然 exit 0（变异存活）**，
+红的是 `TestLifecycle` / `TestArchiveIdentity`。原因是夹具本身已有序，且原判据只比「同一输入
+三次写同 hash」，没覆盖「换入行顺序仍同 hash」。
+补丁：`TestParquetRoundTrip` 增加显式倒序写（`reversedRows`，先断言倒序首行确实变了），
+断言内容 hash / 分区坐标 / 行数 / 落湖字节数与正序完全一致。
+
+基线：`internal/lake/writer.go` sha256 = 1B5D8482A9C2AC6BEDA9624DF40DCD6D3E9E3651ADABF0958BD67ABE6E888645
+（与复核报告 M4 的「改坏前」逐字符相同 ⇒ 复核之后写侧没被动过）
+
+改坏：删除 `Write` 里那一行 `sortRows(rows)`（其余不动，可编译，函数仍被读面/压缩使用）
+
+    go test ./internal/lake -run '^TestParquetRoundTrip$' -count=1
+    --- FAIL: TestParquetRoundTrip (0.07s)
+        writer_test.go:93: 入行顺序改变了内容 hash: sorted=0bf1f4ea35137520b42ecb8b38a984201c4a6288234b319047763972b69ce52c reversed=c8ca77c2424d6e6e380284b9b869296246412ab7a7124715039900d724eeb9c5
+    FAIL	tellurion-data/internal/lake	0.148s
+    exit code : 1
+
+    改坏后 writer.go sha256 = 1DBFF6F3FB5E350B2613EFA829E30EB857A09A36BC4B2A800A38A0885FE1FC14
+
+还原：把基线副本整文件拷回
+
+    internal/lake/writer.go sha256 = 1B5D8482A9C2AC6BEDA9624DF40DCD6D3E9E3651ADABF0958BD67ABE6E888645
+    与基线完全一致 —— 逐字节还原（byte-identical），未做任何「等价改写」
+    --- PASS: TestParquetRoundTrip
+    exit code : 0
+
+结论：删掉 `sortRows` 现在由 **E-V04-1 自己**变红，不再靠 E-V04-4 / E-V21-2 兜底；
+「E-V04-1 全绿」从此可以当作排序确定性的证据。
+
