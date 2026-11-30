@@ -1,7 +1,7 @@
 ---
 status: active
 last-verified: 2026-11-30
-verified-by: 2026-11-30 v2 施工收口——新增 §2「数据版本 `data_version`」（批次坐标 + 内容指纹，四点用例）与「只读研究快照导出」（PIT / 不可变 `export_id` / 未引用 7 天清理 / 无对象存储时流式零落盘），不变量 12–13；此前：2026-11-30 文档复核（新增 v2 目标指针 / 目标增量节与本次治理修复；仅文档复核，未重验代码现状）；更早：代码-文档对齐审计 —— 传输/调度归属按 `a96d836` 后代码订正；作业层链路与 `/api/sync/*` 实际接线核对
+verified-by: 2026-11-30 `DATA-V2-DATASET-HASH-PARITY`（§2「dataset 身份对拍」，路线 B）与 `DATA-V2-RESOLVE-AUTH`（空版本 ⇒ 200 + 空串）；此前：2026-11-30 v2 施工收口——新增 §2「数据版本 `data_version`」（批次坐标 + 内容指纹，四点用例）与「只读研究快照导出」（PIT / 不可变 `export_id` / 未引用 7 天清理 / 无对象存储时流式零落盘），不变量 12–13；此前：2026-11-30 文档复核（新增 v2 目标指针 / 目标增量节与本次治理修复；仅文档复核，未重验代码现状）；更早：代码-文档对齐审计 —— 传输/调度归属按 `a96d836` 后代码订正；作业层链路与 `/api/sync/*` 实际接线核对
 ---
 
 # Dataflow — tellurion-data
@@ -116,6 +116,18 @@ core（回测/实盘）   analytics（基准/归因）   strategy（资产）   
 >
 > 「已登记 / 未登记」的唯一判据是 `ParseDataVersion` 的形状匹配。旧值、供应商批次号等未登记版本**不进**一致性判定，导出面会显式标注（见下文「只读研究快照导出」）。
 
+### dataset 身份对拍（DATA-V2-DATASET-HASH-PARITY，路线 B，2026-11-30）
+
+目标：同一请求下 core 与 data 两侧 `dataset_snapshot_hash` **逐字节相等**。两侧曾各改一次口径（core 把 `adjustment_basis` 扩成 `qfq+unpinned` / `qfq+snapshot@…;anchors=…`，日历各取本仓），导致同数据两个 hash——身份不可对拍，重放证据链无法闭环。
+
+选定路线 B（历史 hash 不动）：**core 从 `/datasets/resolve` 的 `metadata` 取 `adjustment_basis` 与 `calendar_hash` 填入身份，data 是这两个分量的唯一产出方**。data 侧承诺：
+
+1. `metadata.adjustment_basis` 是**裸口径**（`qfq` / `hfq` / `none`），逐字节等于请求值，不追加 `+unpinned` 之类的锚点后缀——锚点摘要属于 provenance，不属于 dataset 身份；
+2. `metadata.calendar_hash` = `contracts.CalendarHash(真正参与 hash 的那份交易日轴)`，与 `snapshotInput` 用的是同一份日历（`Cache.validateEcho` 在落缓存时就把不一致拒成 500），不是另算一份；
+3. 其余四个分量（universe_hash / window / frequency / data_version）本来就由 data 回显。
+
+对拍用例 `TestDatasetHashParity_ResolveEchoIsIdentityInput`：只从 resolve 回显构造 `contracts.DatasetSnapshotInput`，要求 hash 与 `dataset_hash` 相等；失败信息按分量打印 diff。破坏验证：给 `adjustment_basis` 加后缀或让 `calendar_hash` 换一份日历，用例红且指向对应分量。
+
 ### 只读研究快照导出（DATA-V2-READONLY-SNAPSHOT-EXPORT，2026-11-30）
 
 `GET /datasets/{hash}/export?format=json` = **一次 `resolve` 的持久化**（`ADR-042` D1）：导出由 `Snapshot` 读回的物化数据生成，不重新取数、不重新算 hash、不新建 Manifest。
@@ -175,6 +187,7 @@ ExportPackage {
 11. **复权基准全局固定**：同一 `(symbol, trade_date)` 的 qfq 价与请求窗口无关（用例 `TestFetchDailyOHLCV_BaselineIsPinnedAcrossWindows`）；改基准只能走 `baseline_date + overwrite=true`，并在 `market.adjust_baseline_changes` 留下 `previous_*` 齐全的 manual 记录（ADR-0011）。
 12. **`data_version` 由内容派生**（§2「数据版本」）：同批数据两次 resolve 同值，改一行 / 改票池必变，且与时钟无关（用例 `TestDataVersion_StableAcrossResolves` / `TestDataVersion_ChangesOnRowEdit` / `TestDataVersion_ChangesOnUniverseEdit` / `TestDataVersion_NotTimeDerived`）。
 13. **导出包是 PIT 且不可变**（§2「只读研究快照导出」）：身份复用六分量 + `as_of`，每行带 `visible_at`；未来行导出失败而非静默丢弃；同 `export_id` 同字节幂等、异字节必须响亮失败（用例 `TestSnapshotExport_*`）。
+14. **身份对拍**（§2「dataset 身份对拍」）：`metadata.adjustment_basis` 与 `metadata.calendar_hash` 就是进 `dataset_snapshot_hash` 的两个分量，core 只搬运；resolve 回显可独立复算出逐字节相等的 hash（用例 `TestDatasetHashParity_ResolveEchoIsIdentityInput`）。
 
 ## 5. 与契约文档的关系
 

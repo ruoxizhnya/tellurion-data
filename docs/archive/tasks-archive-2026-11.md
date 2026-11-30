@@ -38,6 +38,7 @@
 | DATA-V2-DATA-VERSION-SEMANTICS | `data_version` 语义：批次坐标 + 内容指纹（同批同值 / 改一行即变 / 非时钟派生） | 2026-11-30 | 见本条 | [施工记录](#DATA-V2-DATA-VERSION-SEMANTICS) |
 | DATA-V2-READONLY-SNAPSHOT-EXPORT | 只读研究快照导出：PIT 包 + 不可变 `export_id` + 未引用 7 天清理 | 2026-11-30 | 见本条 | [施工记录](#DATA-V2-READONLY-SNAPSHOT-EXPORT) |
 | DATA-V2-RESOLVE-AUTH | resolve 鉴权可区分：401 `unauthenticated` vs 未登记 200 + 空串 | 2026-11-30 | 见本条 | [施工记录](#DATA-V2-RESOLVE-AUTH) |
+| DATA-V2-DATASET-HASH-PARITY | hash 跨仓对拍（路线 B）：metadata 回显即身份两分量 + 对拍用例 | 2026-11-30 | 见本条 | [施工记录](#DATA-V2-DATASET-HASH-PARITY) |
 
 ---
 
@@ -1134,6 +1135,28 @@
 - **破坏验证（真做真还原）**：① 401 码改成 `auth_failed` ⇒ 用例红；② 未登记版本改成返回 404 ⇒ 用例红（报文点名「不许用 404 表达」）；③ 401 分支改成放行 200 ⇒ 用例红；逐字节还原后全绿。
 - **文档**：`api-schema.md` §1.1 新增「没有版本不是错误码」段 + §2 错误表删 `ErrEmptyDataVersion` 并登记两个例外、哨兵计数 12→11；`dataflow.md` 水位段改为「空串 ⇒ 200 + 空 data_version」；`store/version.go` 注释同步。
 - **覆盖率**：`internal/httpapi` 82.1%、`internal/serving` 95.8%（均不低于本仓 floor）。
+
+<a id="DATA-V2-DATASET-HASH-PARITY"></a>
+### DATA-V2-DATASET-HASH-PARITY · `dataset_snapshot_hash` 跨仓逐字节对齐（data 腿）[P1] ✅ 2026-11-30
+
+> 档 5（v2 门禁）· 互指：`tellurion:docs/TASKS.md` → `CORE-V2-P1A-DATASET-HASH-PARITY`（core 腿，同一单号）· 依赖：无（可独立开工，但**两侧必须同批合入**）
+
+- **① 目标**：同一请求下 `/datasets/resolve` 回显的 `dataset_hash` 与 core 的 `quant.run_provenance.dataset_snapshot_hash` **逐字节相等**；同一份数据包在两侧只有一个身份。
+- **② 上下文（实测，2026-11-30）**：`data_version` 分量已由 `DATA-V2-DATA-VERSION-SEMANTICS`（fc4f6dd）与 core `CORE-V2-P1A-DATA-VERSION-WIRING`（core 4000ca9）对齐；仍有两项差异：**`adjustment_basis`**（本仓是裸口径 `qfq`，core 是 `qfq+unpinned` 或 `qfq+snapshot@range_start;anchors=<摘要>`）、**`calendar_hash`**（两侧各取本仓日历）。因此今天两侧 hash 必然不等。
+- **③ 要求**：① 与 core 同批选定口径路线（core 条目③ 的 A/B 两条），本仓只实现被选中的那一条；② 若选 B（映射规范），本仓需按规范归一 `adjustment_basis` 并在 resolve 响应的 `metadata` 里回显归一后的 `calendar_hash` 输入（或直接回显 hash）；③ 两侧差异必须可机械复现（同一请求 diff 出具体分量），不允许本仓单方面改写口径达成。
+- **④ 约束与非目标**：不改 `data_version` 生成口径；不新建版本表 / Manifest；不重算已导出的 `export_id` 与既有 `dataset_hash` 的历史值（旧身份只在读面标注口径版本）。
+- **⑤ 验收**：① 本仓新增对拍用例：同一请求的 `dataset_hash` 与 core 计算的 hash 逐字节相等（夹具里用 core 的 `DatasetSnapshotInput` 同源构造），并输出分量 diff；② 破坏验证：把 `adjustment_basis` 或 `calendar_hash` 改一位 ⇒ 用例红且 diff 指向该分量；③ 与 core 腿的对拍用例在 CI 里同批跑绿。
+- **⑥ 边界**：`adjustment_basis` / `calendar_hash` 的**事实**分别归本仓与 `tellurion`；口径**规范**（若走 B）归 `tellurion-docs`；任一侧单独合入视为未完成。
+
+**施工记录（2026-11-30，路线 B）**：
+
+- **路线确认**：core 选 B——从 `/datasets/resolve` 的 `metadata` 取 `adjustment_basis` 与 `calendar_hash` 填入身份，历史 hash 不动。data 侧交付 = **回显即身份分量**，不另算一份。
+- **结论（实测）**：两字段本来就在 resolve 的 `metadata` 里，且由 `Metadata.snapshotInput` 原样进 hash（`adjustment_basis` 直接使用、`calendar_hash` = `contracts.CalendarHash(calendar)` 与 `snapshotInput` 同一份日历，`Cache.validateEcho` 落缓存时拒不一致）。本单不新增响应字段、不改 hash 算法，只把这条隐含契约**钉成用例**。
+- **判据**：新增 `TestDatasetHashParity_ResolveEchoIsIdentityInput`（`internal/httpapi/parity_test.go`），对 `qfq` / `hfq` / `none` 三种口径各跑一遍：① `metadata.adjustment_basis` 逐字节等于请求值且不含 `+`；② `metadata.calendar_hash == contracts.CalendarHash(真正参与 hash 的日历)`；③ 只用回显字段按 core 的构造方式算 `contracts.DatasetSnapshotInput.Hash()`，与 `dataset_hash` 相等；失败信息打印六分量；④ 敏感度：换 `adjustment_basis` / 截短交易日轴 ⇒ hash 必变。
+- **破坏验证（真做真还原）**：① `metadata.adjustment_basis` 追加 `+unpinned` ⇒ 用例红，报文点名 `adjustment_basis`（三种口径各红一次）；② `metadata.calendar_hash` 换成截短日历的 hash（同时放宽 `validateEcho` 以便走到断言）⇒ 用例红，报文点名 `calendar_hash` 并给出两个 hash；逐字节还原后全绿。
+- **文档**：`dataflow.md` §2 新增「dataset 身份对拍」+ 不变量 14；`api-schema.md` §1 resolve 行补「回显即身份分量」与判据。
+- **状态**：**本地提交、未推送**——与 core 腿同批放行（任一侧单独合入视为未完成）。
+
 
 
 
