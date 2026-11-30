@@ -9,4 +9,5 @@
   记 `CanTransitionTo` 越级放行注入的退出码与还原前后 SHA256（`TestContractModel`）
 - `E-V16-3` — D-18 PIT 三时间：`report.md` 记六条判据（最早可见时刻 / revised<announced / 非 UTC 留痕 /
   缺 effective_at 显式降级 / 未来与日历阻断）与两条口径判断，`mutation.log` 记「静默降级」注入的
-  退出码与还原前后 SHA256（`TestPITContract`，在 `internal/normalize` 执行）
+  退出码与还原前后 SHA256（`TestPITContract`，在 `internal/normalize` 执行）；
+  `design-defect.md` 记「设计 §3 给本项的判据命令指向 `internal/schema` 是空跑」这条待统一修设计的缺陷
