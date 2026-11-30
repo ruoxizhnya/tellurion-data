@@ -1,0 +1,51 @@
+# E-V04-1 · W1-03 破坏验证留痕（ADR-051 ↔ data go.mod 版本一致性）
+#
+# 执行日期：2026-12-01
+# 工作目录：C:\Users\ruoxi\Workspace\tellurion-data（tellurion-docs 为同级目录）
+# 判据脚本：见同目录 vendor.md §4（在 data 仓根运行）
+# 被测断言：ADR-051 正文里每一处 `parquet-go/parquet-go vX.Y.Z` 必须等于 go.mod 的 require 行
+
+## 0. 基线（未破坏）
+
+    GREEN: 0.33.0 (1 occurrences in ADR-051)
+    exit code: 0
+    go.mod         sha256 = 18FD25EBC18CDFB51E5A772D1B4EEB9B860851A7E2B57901AEDF77BC9976F375
+    go.sum         sha256 = 325E14E86EEC6EE1DACBAAE426A4F3C25B798BAED6756FE73183F19EF96E240B
+    tools/deps.go  sha256 = 8AB20878297B80B5CB46F7CD5E9FDD6D51008257A771FA1E22BEC91F4F52194E
+
+## 1. 第一轮改坏：go.mod 的 parquet-go 版本被写成 v0.32.1（自造版本漂移，ADR 不动）
+
+    RED: go.mod=0.32.1 / ADR drifts=0.33.0
+    exit code : 1                ← 非零退出码 = 改坏后必须红
+    判定：FAIL（断言按预期命中，说明这条一致性检查不是摆设）
+    改坏后 go.mod sha256 = EE8569C52E0A082BF81E17FB6F7238EB3CCE9E06C06C8D3853B858B7DC046ECB
+
+## 2. 第一轮还原：把备份 go.mod 逐字节拷回
+
+    go.mod sha256 = 18FD25EBC18CDFB51E5A772D1B4EEB9B860851A7E2B57901AEDF77BC9976F375
+    与第 0 节基线 sha256 完全一致 —— 逐字节还原，未做任何"等价改写"
+    GREEN: 0.33.0 (1 occurrences in ADR-051)
+    exit code : 0                ← 复绿
+
+## 3. 第二轮改坏：移走 tools/deps.go 的 import 锚点后执行 go mod tidy
+
+    go.mod 已无 parquet 行（tidy 把"无人 import"的 require 删掉了）
+    RED: no parquet-go require line in data go.mod
+    exit code : 1                ← 非零退出码
+    判定：FAIL（证明 ADR-051 §4.D5 的锚点是这条钉版能活过 tidy 的必要条件，不是装饰）
+
+## 4. 第二轮还原：拷回 tools/deps.go 后重新 go mod tidy
+
+    go.mod         sha256 = 18FD25EBC18CDFB51E5A772D1B4EEB9B860851A7E2B57901AEDF77BC9976F375（与基线逐字节一致）
+    go.sum         sha256 = 325E14E86EEC6EE1DACBAAE426A4F3C25B798BAED6756FE73183F19EF96E240B（与基线逐字节一致）
+    tools/deps.go  sha256 = 8AB20878297B80B5CB46F7CD5E9FDD6D51008257A771FA1E22BEC91F4F52194E（与基线逐字节一致）
+    GREEN: 0.33.0 (1 occurrences in ADR-051)
+    exit code : 0                ← 复绿
+    go build ./...  exit code : 0
+
+## 5. 结论
+
+两轮均满足「改坏应红、逐字节还原后应绿」：版本漂移与锚点丢失都会让断言以非零退出码失败，
+且两轮的还原前后 sha256 各两处（go.mod / go.sum / deps.go 共 3 个文件、6 个哈希）全部逐字节一致。
+本日志不覆盖 mmap 阈值（`BenchmarkMmapRead` 的 B/op < 堆读 50%），那条由 D-01 落地时另出
+`bench-mmap.txt`，判据见 ADR-051 §4.D4 —— 未产出即不得声称通过。

@@ -26,6 +26,11 @@
 
 - `E-V23-3` — W0 双时点落 schema（`TestVisibleAt` 破坏验证留痕），产物为单测本身
 - `E-V30-3` — W0 读面 PIT 闸门（`TestPITGate` 破坏验证留痕），产物为单测本身
+- `E-V04-1` — W1-03 列式依赖钉版（`vendor.md` = 版本/go.sum/依赖面实测 + ADR-051↔go.mod 一致性断言，
+  `mutation.log` = 两轮改坏应红/逐字节还原复绿）；单测腿（`TestParquetRoundTrip`、`TestMmapEquivalence`
+  与 `bench-mmap.txt` 阈值）待 D-01 落地，届时在同一目录补产物
 
 > 备注：以上两项是 W0 已入库的单测类证据（`mutation.log` 已随 `4701bdf` 入库），
 > 不属于 W1 的 `[R]/[Q]` 登记范围，但目录真实存在，故显式登记以免被 R-D 判为「有目录没登记」。
+> `E-V04-1` 同属「目录真实存在就必须登记」的情形：它的 `[T]` 定级来自设计验收矩阵
+> （`v2-0-implementation-design.md` §3「导出 hash 稳定」），W1-03 只交付钉版那一半。
