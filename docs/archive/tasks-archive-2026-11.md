@@ -37,6 +37,7 @@
 | DATA-REFDATA-JOB-WRITE | 参考数据作业级写入：约束核对 + 退市覆盖收口 | 2026-11-12 | `8c59035`、`1a6f03c` | [原文](#DATA-REFDATA-JOB-WRITE) |
 | DATA-V2-DATA-VERSION-SEMANTICS | `data_version` 语义：批次坐标 + 内容指纹（同批同值 / 改一行即变 / 非时钟派生） | 2026-11-30 | 见本条 | [施工记录](#DATA-V2-DATA-VERSION-SEMANTICS) |
 | DATA-V2-READONLY-SNAPSHOT-EXPORT | 只读研究快照导出：PIT 包 + 不可变 `export_id` + 未引用 7 天清理 | 2026-11-30 | 见本条 | [施工记录](#DATA-V2-READONLY-SNAPSHOT-EXPORT) |
+| DATA-V2-RESOLVE-AUTH | resolve 鉴权可区分：401 `unauthenticated` vs 未登记 200 + 空串 | 2026-11-30 | 见本条 | [施工记录](#DATA-V2-RESOLVE-AUTH) |
 
 ---
 
@@ -1112,6 +1113,28 @@
 - **破坏验证（真做真还原）**：① 把 `validateExportPIT` 改成直接 `return nil` ⇒ `TestSnapshotExport_FutureRowRejected`（及 serving 两条）红；② 把 `BuildExport` 里的 `metadata.data_version` 临时改成 `random-<UnixNano>` ⇒ `TestSnapshotExport_ImmutableAndIdempotent` 红（服务端以 `export_conflict` 拒第二次）；逐字节还原后全绿。
 - **覆盖率**：`internal/serving` 95.8%（新增 `export.go` / `export_store.go` 函数级 100%）；`internal/httpapi` 82.1%（新增 `handleSnapshotExport` 100%；基线 73.6%，为达 80% 补了一条「28 条业务路由依赖不可用全 503」的守卫与 retry/delete/toggle/store 错误分支用例，均为真实行为，未用 nolint / 排除）。
 - **文档**：`docs/dataflow.md` §2 新增「只读研究快照导出」+ 不变量 13；`docs/api-schema.md` §1 新路由行、§2 两个错误码、路由计数 30/28、守卫清单；`AGENTS.md` 路由数 30。
+
+<a id="DATA-V2-RESOLVE-AUTH"></a>
+### DATA-V2-RESOLVE-AUTH · `/datasets/resolve` 鉴权：可区分失败而非静默降级（data 腿）[P2] ✅ 2026-11-30
+
+> 档 5（v2 门禁）· 互指：`tellurion:docs/TASKS.md` → `CORE-V2-P1A-RESOLVE-AUTH`（core 腿，同一单号）· 依赖：无
+
+- **① 目标**：开启服务 secret 后，`GET /datasets/resolve` 的未授权响应能被消费者**明确区分**于「版本未登记」：401/403 必须带可判定的错误码（如 `auth_required`），且 200 + 空 `metadata.data_version` 保持「未登记」语义。
+- **② 上下文（实测，2026-11-30）**：core 的 resolve 取数口（`tellurion:cmd/analysis/wiring/dataset_version.go:51-56`）不带 `data_service.token`；core 把任何 resolve 错误统一映射成 `unregistered` + WARN（`tellurion:pkg/backtest/dataset_version.go:94-100`），于是「鉴权配错」与「本仓真的没登记版本」在留痕里长得一样。
+- **③ 要求**：① 明确 `/datasets/resolve` 是否纳管 secret（现状与目标写进 `docs/api-schema.md`）；② 纳管时未授权返回 401 + 稳定错误码，响应体不得回显 token；③ 未登记版本仍走 200 + 空串，**不允许**用 401/404 表达「没有版本」。
+- **④ 约束与非目标**：不改 core 的降级策略（归 core 腿）；不新增鉴权机制（复用既有 secret 校验）；不为该端点单独放行匿名。
+- **⑤ 验收**：① `go test ./internal/httpapi -run TestResolveAuth` PASS（无 token ⇒ 401 + 码；有 token ⇒ 200）；② 未登记版本用例仍 200 + 空串；③ 破坏验证：把 401 改成 200 空串 ⇒ 用例红。
+- **⑥ 边界**：鉴权实现与错误码归本仓；core 的「响亮失败 / 启动期探测」归 `CORE-V2-P1A-RESOLVE-AUTH`；两侧同批合入。
+
+**施工记录（2026-11-30）**：
+
+- **契约变更（唯一实质行为）**：`data_version` 为空 = **未登记**，resolve 由 409 `empty_data_version` 改为 **200 + `metadata.data_version: ""`**：`Aggregator.Resolve` 不再拒收空版本、空串不拼内容指纹，原样进 `DatasetSnapshotInput.DataVersion` 分量；core 见到空串降级为 `unregistered` 并保留 run。哨兵 `ErrEmptyDataVersion` 随之删除（哨兵只增不删的第二个例外，理由同 `ErrFactorNotFound`：真相不存在了）。
+- **鉴权口径**：`/datasets/resolve` 与其他读面同档（`service|viewer|trader|admin`）纳管 secret；未授权 401 + `unauthenticated`（`internal/httpapi/auth.go` 唯一出口），响应体不回显凭证材料；错误码**不另造** `auth_required`——同一件事两个名字就是分诊两义。无 secret 的三态口径不变（读面公开、写面 503）。
+- **判据**：`TestResolveAuth_UnauthenticatedIs401WithStableCode`（401 + 码 + 不回显凭证）、`TestResolveAuth_ServiceTokenIs200`、`TestResolveAuth_UnregisteredVersionIs200WithEmptyDataVersion`（显式断言不是 401/404，且仍给出 `dataset_hash`）；`serving` 侧 `TestResolve_RejectsBadInputs/blank data version is unregistered, not an error` 同步改判；`store` 空表用例注释改口径。
+- **破坏验证（真做真还原）**：① 401 码改成 `auth_failed` ⇒ 用例红；② 未登记版本改成返回 404 ⇒ 用例红（报文点名「不许用 404 表达」）；③ 401 分支改成放行 200 ⇒ 用例红；逐字节还原后全绿。
+- **文档**：`api-schema.md` §1.1 新增「没有版本不是错误码」段 + §2 错误表删 `ErrEmptyDataVersion` 并登记两个例外、哨兵计数 12→11；`dataflow.md` 水位段改为「空串 ⇒ 200 + 空 data_version」；`store/version.go` 注释同步。
+- **覆盖率**：`internal/httpapi` 82.1%、`internal/serving` 95.8%（均不低于本仓 floor）。
+
 
 
 

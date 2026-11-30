@@ -103,9 +103,10 @@ func (a *Aggregator) Resolve(ctx context.Context, req ResolveRequest) (ResolveRe
 		return ResolveResult{}, fmt.Errorf("serving: data version: %w", err)
 	}
 	version = strings.TrimSpace(version)
-	if version == "" {
-		return ResolveResult{}, ErrEmptyDataVersion
-	}
+	// 空版本 = 「未登记」（DATA-V2-RESOLVE-AUTH）：它不是失败，也不是 401/404。
+	// 原样空串进 hash 分量，resolve 回 200；消费方见到空串才降级成 unregistered，
+	// 而「鉴权配错」必须是另一个可判定的失败（401 + `unauthenticated`）。
+	// 空串不拼内容指纹：那是已登记版本才有的第四段。
 
 	source := sourceFrequency(req.Frequency)
 	bars, err := a.bars.ReadBars(ctx, symbols, req.From, req.To, source)
@@ -141,7 +142,9 @@ func (a *Aggregator) Resolve(ctx context.Context, req ResolveRequest) (ResolveRe
 	if err != nil {
 		return ResolveResult{}, err
 	}
-	version = composeDataVersion(version, symbols, digest)
+	if version != "" {
+		version = composeDataVersion(version, symbols, digest)
+	}
 
 	meta := Metadata{
 		Universe:        symbols,

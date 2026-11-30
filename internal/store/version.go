@@ -38,8 +38,9 @@ func (s *Store) DataVersion(ctx context.Context, frequency market.Frequency) (st
 		return "", fmt.Errorf("store: data version for %s: %w", source, err)
 	}
 	if strings.TrimSpace(watermark) == "" {
-		// 空表不是「版本空」而是「没有数据」：返回空串让 aggregator 用
-		// ErrEmptyDataVersion 拒收，而不是编一个 `1d:0` 看起来像正常的版本。
+		// 空表不是「版本空」而是「没有登记版本」：返回空串让 resolve 走
+		// 200 + 空 `data_version`（未登记，DATA-V2-RESOLVE-AUTH），
+		// 而不是编一个 `1d:0` 看起来像正常的版本。
 		return "", nil
 	}
 	return fmt.Sprintf("%s:%s+n=%d", source, watermark, count), nil

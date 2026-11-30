@@ -370,12 +370,16 @@ func TestResolve_FailsClosedOnEmptyPorts(t *testing.T) {
 		require.ErrorIs(t, err, ErrEmptyCalendar)
 		require.Zero(t, h.bars.calls)
 	})
-	t.Run("blank data version", func(t *testing.T) {
+	t.Run("blank data version is unregistered, not an error", func(t *testing.T) {
+		// DATA-V2-RESOLVE-AUTH：没有版本是可降级的「未登记」，不是失败。
+		// 空串原样进 hash 分量；core 靠 200 + 空串区分鉴权失败。
 		h := newHarness(t)
 		h.ver.version = "   "
-		_, err := h.agg.Resolve(context.Background(), baseRequest())
-		require.ErrorIs(t, err, ErrEmptyDataVersion)
-		require.Zero(t, h.bars.calls)
+		res, err := h.agg.Resolve(context.Background(), baseRequest())
+		require.NoError(t, err)
+		require.Empty(t, res.Metadata.DataVersion, "未登记版本保持空串，不拼内容指纹")
+		require.NotEmpty(t, res.Hash)
+		require.NotZero(t, h.bars.calls, "缺版本不阻断取数")
 	})
 }
 

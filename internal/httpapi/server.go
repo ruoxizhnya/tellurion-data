@@ -480,7 +480,6 @@ var sentinelCodes = []struct {
 	{serving.ErrUnexpectedSymbol, http.StatusBadRequest, "unexpected_symbol"},
 	{serving.ErrEmptyUniverse, http.StatusConflict, "empty_universe"},
 	{serving.ErrEmptyCalendar, http.StatusConflict, "empty_calendar"},
-	{serving.ErrEmptyDataVersion, http.StatusConflict, "empty_data_version"},
 	{serving.ErrSnapshotNotFound, http.StatusNotFound, "snapshot_not_found"},
 	{serving.ErrEvidenceNotFound, http.StatusNotFound, "evidence_not_found"},
 	{serving.ErrSnapshotMismatch, http.StatusInternalServerError, "snapshot_mismatch"},

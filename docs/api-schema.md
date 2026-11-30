@@ -29,7 +29,7 @@ verified-by: 2026-11-30 `DATA-V2-READONLY-SNAPSHOT-EXPORT` 收口——新增 `G
 
 | 方法 | 路径 | 用途 |
 |---|---|---|
-| GET | `/datasets/resolve?universe=&index_code=&from=&to=&freq=&adjustment=&as_of=` | 解析票池 + 窗口 + 频率 + 复权口径 + 可见时点 ⇒ `{dataset_hash, metadata, pit_eligible}`（`metadata` 回显六分量；`pit_eligible` = 票池能否按 `as_of` 可还原地重建：显式 `symbols` 为 `true`，指数/别名（当前只有成分快照）为 `false`，见 `db-schema.md` §9.6）。`metadata.data_version` 的形状与稳定性语义见 `dataflow.md` §2「数据版本」：`<freq>:<水位>+n=<全表行数>#c=<16hex 内容指纹>` |
+| GET | `/datasets/resolve?universe=&index_code=&from=&to=&freq=&adjustment=&as_of=` | 解析票池 + 窗口 + 频率 + 复权口径 + 可见时点 ⇒ `{dataset_hash, metadata, pit_eligible}`（`metadata` 回显六分量；`pit_eligible` = 票池能否按 `as_of` 可还原地重建：显式 `symbols` 为 `true`，指数/别名（当前只有成分快照）为 `false`，见 `db-schema.md` §9.6）。`metadata.data_version` 的形状与稳定性语义见 `dataflow.md` §2「数据版本」：`<freq>:<水位>+n=<全表行数>#c=<16hex 内容指纹>`。**未登记版本** ⇒ 200 + `metadata.data_version: ""`（不是 401/404/409）；401 只表达凭证问题（`code:"unauthenticated"`），见 §1.1 错误码闭合表 |
 | GET | `/datasets/{hash}` | 按 hash 取数据（同一 hash 两次结果必须**字节一致**） |
 | GET | `/datasets/{hash}/export[?format=json]` | **只读研究快照导出**（2026-11-30，ADR-042 D1/D6/D7/D10）：按 hash 取回已物化数据集 ⇒ 逐行验 `visible_at <= as_of` ⇒ 回**确定性 JSON 包**（`{export_id, dataset_hash, format, as_of, data_version_registered, metadata, bars}`，每行带 `visible_at`），响应头 `X-Export-Id`（存储坐标，由 hash+as_of+格式派生）与 `X-Export-SHA256`（包字节指纹，同请求两次必须相等）。未来行 / 缺 `visible_at` ⇒ 500 `export_pit_violation`（不静默丢弃）；同 `export_id` 异字节 ⇒ 500 `export_conflict`（不覆盖）；`format` 未知 ⇒ 400 `invalid_parameter`。未装对象存储时**流式返回、服务端零落盘**；装了则额外落一份不可变副本（未被引用 7 天回收，被引用随引用 run）。语义见 `dataflow.md` §2「只读研究快照导出」 |
 | POST | `/ingest/points` | **写面**：投送一批**已归一**的点位（`{data_type, points[]}`）⇒ 闸门 + 去重 + A 集门 + 内容比对落库；返回 `{data_type, received, persisted, skipped}` |
@@ -159,10 +159,18 @@ verified-by: 2026-11-30 `DATA-V2-READONLY-SNAPSHOT-EXPORT` 收口——新增 `G
 
 **错误码闭合表**：§2 那张表就是**完整清单**——表里没有的码视为缺陷。代码侧唯一分诊点是
 `internal/httpapi/server.go` 的 `sentinelCodes`（读面）与 `internal/assembly.WireError`（写面），
-未登记错误一律 500 `internal`。读面 12 个哨兵逐条在表里（含 `ErrEmptyDataVersion → 409
-empty_data_version`、`ErrExportPITViolation → 500 export_pit_violation`），用例
-`TestEmptyDataVersionMapsToConflict` 钉住其中一条的码字与状态码，
-防止有人把冲突类错误顺手改成 500。
+未登记错误一律 500 `internal`。读面 11 个哨兵逐条在表里（含
+`ErrExportPITViolation → 500 export_pit_violation`），用例
+`TestSnapshotExport_FutureRowRejected` 与 `TestResolveAuth_UnauthenticatedIs401WithStableCode`
+钉住码字与状态码，防止有人把冲突类错误顺手改成 500、把鉴权失败改成别的码。
+
+**「没有版本」不是错误码**（2026-11-30，DATA-V2-RESOLVE-AUTH）：`data_version` 参与身份
+hash，但**缺版本是可降级的未登记**，不是失败——resolve 回 **200 + `metadata.data_version: ""`**，
+由消费方（core）据此降级成 `unregistered` 并保留 run。因此：
+- `401` 只表达**凭证问题**（`code:"unauthenticated"`，稳定出口在 `internal/httpapi/auth.go`），
+  core 用「401 ⇒ 不可降级」与「200 + 空串 ⇒ 可降级」两种可判别信号分诊；
+- 禁止用 `401` / `404` / `409` 表达「没有版本」；哨兵 `ErrEmptyDataVersion` 随本单删除
+  （哨兵只增不删的**第二个例外**，理由同 `ErrFactorNotFound`：真相不存在了，留着就是两义）。
 
 **分页（统一策略：整段返回 + 声明上界，本轮不引 cursor）**：本仓集合类读端点只有 `GET /api/evidence`，
 它以 `limit` / `offset` 分页：`limit` 缺省 20、上限 100，`offset` 必须 ≥ 0；越界一律 400，不静默截断。
@@ -224,7 +232,7 @@ httpapi: route="GET /datasets/resolve" status=200 dur_ms=3.412318
 | `ErrSnapshotMismatch` | ✅（`tellurion-data:internal/serving/errors.go`） | hash 与返回内容不一致 | 500 + 告警（数据已被篡改或缓存串了）；与「没这个 hash」（404）**必须是两个码** |
 | `serving.ErrExportPITViolation` | ✅ 2026-11-30（DATA-V2-READONLY-SNAPSHOT-EXPORT，ADR-042 D10） | 导出包里出现 `visible_at > as_of` 或缺 `visible_at` 的行（快照被篡改 / 串号） | 500 `export_pit_violation`；**fail-visible**：不许静默丢掉未来行后回一份「看起来合法」的包 |
 | `serving.ErrExportConflict` | ✅ 2026-11-30（ADR-042 D6） | 同一 `export_id` 下已有不同字节（导出物被改 / 内容变了却复用坐标） | 500 `export_conflict`；不覆盖旧对象，内容变了必须是新 id |
-| `ErrMissingParameter` / `ErrInvalidParameter` / `ErrUniverseAmbiguous` / `ErrEmptyUniverse` / `ErrEmptyCalendar` / `ErrEmptyDataVersion` / `ErrUnexpectedSymbol` / `ErrSnapshotNotFound` | ✅（`tellurion-data:internal/serving/errors.go`） | resolve 参数缺失 / 非法 / 票池二义 / 票池为空 / 日历为空 / 数据版本为空 / 越界 symbol；按 hash 取不到 | 400 / 409 / 404 的分诊口径见该文件头注释；哨兵只增不删（**唯一例外**：`ErrFactorNotFound` 随裁-14 撤路由一并删除，不再有第二个「因子读面在本仓」的真相） |
+| `ErrMissingParameter` / `ErrInvalidParameter` / `ErrUniverseAmbiguous` / `ErrEmptyUniverse` / `ErrEmptyCalendar` / `ErrUnexpectedSymbol` / `ErrSnapshotNotFound` | ✅（`tellurion-data:internal/serving/errors.go`） | resolve 参数缺失 / 非法 / 票池二义 / 票池为空 / 日历为空 / 越界 symbol；按 hash 取不到 | 400 / 409 / 404 的分诊口径见该文件头注释；哨兵只增不删（**例外仅有两条**：`ErrFactorNotFound` 随裁-14 撤路由删除；`ErrEmptyDataVersion` 随 2026-11-30 DATA-V2-RESOLVE-AUTH 删除——缺版本改走 200 + 空串，不占错误码） |
 | `assembly.ErrInvalidBatch` | ✅ 2026-10-25（H4 ②） | 投点批次不合法：缺 `data_type` / 空批次 / 点上的 `data_type` 与批次不一致 / `source` 空白 | 400 `invalid_batch`；**一条哨兵四种报文**（同属「调用方修请求」），拆四条就是 §2 纪律②禁的同义两义 |
 | `assembly.ErrBatchTooLarge` | ✅ 2026-10-25（H4 ②） | 批次数 > `MaxPointsPerRequest`（10000） | 413 `batch_too_large`；**整批拒收**，调用方按上界分片，不截断（dataflow §2 红线） |
 | `assembly.ErrMisconfigured` | ✅ 2026-10-25（H4 ②） | 装配漏了 registry 或写面 sink | 装配期返回错误；不是数据拒收，处置是改装配代码 |

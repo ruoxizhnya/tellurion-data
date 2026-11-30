@@ -23,8 +23,6 @@ var (
 	// ErrEmptyCalendar 是窗口内交易日为空（日历缺失时算出的 calendar_hash
 	// 会把任何窗口都映射成同一个 hash，必须拒）。
 	ErrEmptyCalendar = errors.New("serving: trading calendar is empty for the window")
-	// ErrEmptyDataVersion 是数据版本为空（它参与 hash，空串不是「未知」的合法表示）。
-	ErrEmptyDataVersion = errors.New("serving: data version is empty")
 	// ErrUnexpectedSymbol 是 bar 源返回了票池外的 symbol —— 说明上游越界取数，
 	// 静默丢弃会让「返回内容」与「metadata 回显」不一致。
 	ErrUnexpectedSymbol = errors.New("serving: bar source returned a symbol outside the requested universe")

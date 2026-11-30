@@ -217,7 +217,7 @@ func TestDataVersion_15mUsesMinuteWatermark(t *testing.T) {
 	assert.Contains(t, db.lastSQL, "market.ohlcv_minute")
 }
 
-// 空表返回空串，由 aggregator 用 ErrEmptyDataVersion 拒收——不编 `1d:0`。
+// 空表返回空串 ⇒ resolve 200 + 空 `data_version`（未登记）——不编 `1d:0`。
 func TestDataVersion_EmptyTableIsEmptyNotFake(t *testing.T) {
 	s := newStore(t, &fakeDB{rows: [][]any{{"", int64(0)}}})
 	got, err := s.DataVersion(context.Background(), market.Freq1d)

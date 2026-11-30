@@ -12,8 +12,6 @@ import (
 	"github.com/ruoxizhnya/tellurion-kit/auth"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"tellurion-data/internal/serving"
 )
 
 // TestProbesArePublicAndReadinessFlips 钉住 G1 ⑥：`/healthz` = 进程活着，
@@ -138,25 +136,9 @@ func TestRateLimitDistinctFromAuthAndProbesExempt(t *testing.T) {
 	}
 }
 
-// TestEmptyDataVersionMapsToConflict 钉住错误码闭合表的一行：数据版本为空
-// 曾经落到 500 `internal`（未登记），现在必须 409 `empty_data_version`。
-func TestEmptyDataVersionMapsToConflict(t *testing.T) {
-	agg, err := serving.New(serving.Options{
-		Bars:     &fakeBars{},
-		Universe: &fakeUniverse{symbols: []string{"600519.SH"}},
-		Calendar: fakeCalendar{},
-		Versions: emptyVersion{},
-	})
-	require.NoError(t, err)
-
-	rec := httptest.NewRecorder()
-	newServer(agg).Routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, resolveQuery, nil))
-	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
-	var body errorBody
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
-	assert.Equal(t, "empty_data_version", body.Error.Code)
-}
-
+// emptyVersion 是没有登记版本的数据源（空表 / 未知来源）。缺版本的 wire 语义
+// 由 `resolve_auth_test.go` 的 `TestResolveAuth_UnregisteredVersionIs200WithEmptyDataVersion`
+// 钉住（200 + 空串，不是 409 / 401 / 404）。
 type emptyVersion struct{}
 
 func (emptyVersion) DataVersion(context.Context, market.Frequency) (string, error) { return "", nil }

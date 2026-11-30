@@ -68,17 +68,6 @@ verified-by: 2026-11-30 v2 施工（`DATA-V2-READONLY-SNAPSHOT-EXPORT` ✅ 收�
 - **⑤ 验收**：① 本仓新增对拍用例：同一请求的 `dataset_hash` 与 core 计算的 hash 逐字节相等（夹具里用 core 的 `DatasetSnapshotInput` 同源构造），并输出分量 diff；② 破坏验证：把 `adjustment_basis` 或 `calendar_hash` 改一位 ⇒ 用例红且 diff 指向该分量；③ 与 core 腿的对拍用例在 CI 里同批跑绿。
 - **⑥ 边界**：`adjustment_basis` / `calendar_hash` 的**事实**分别归本仓与 `tellurion`；口径**规范**（若走 B）归 `tellurion-docs`；任一侧单独合入视为未完成。
 
-### DATA-V2-RESOLVE-AUTH · `/datasets/resolve` 鉴权：可区分失败而非静默降级（data 腿）[P2] ⬜
-
-> 档 5（v2 门禁）· 互指：`tellurion:docs/TASKS.md` → `CORE-V2-P1A-RESOLVE-AUTH`（core 腿，同一单号）· 依赖：无
-
-- **① 目标**：开启服务 secret 后，`GET /datasets/resolve` 的未授权响应能被消费者**明确区分**于「版本未登记」：401/403 必须带可判定的错误码（如 `auth_required`），且 200 + 空 `metadata.data_version` 保持「未登记」语义。
-- **② 上下文（实测，2026-11-30）**：core 的 resolve 取数口（`tellurion:cmd/analysis/wiring/dataset_version.go:51-56`）不带 `data_service.token`；core 把任何 resolve 错误统一映射成 `unregistered` + WARN（`tellurion:pkg/backtest/dataset_version.go:94-100`），于是「鉴权配错」与「本仓真的没登记版本」在留痕里长得一样。
-- **③ 要求**：① 明确 `/datasets/resolve` 是否纳管 secret（现状与目标写进 `docs/api-schema.md`）；② 纳管时未授权返回 401 + 稳定错误码，响应体不得回显 token；③ 未登记版本仍走 200 + 空串，**不允许**用 401/404 表达「没有版本」。
-- **④ 约束与非目标**：不改 core 的降级策略（归 core 腿）；不新增鉴权机制（复用既有 secret 校验）；不为该端点单独放行匿名。
-- **⑤ 验收**：① `go test ./internal/httpapi -run TestResolveAuth` PASS（无 token ⇒ 401 + 码；有 token ⇒ 200）；② 未登记版本用例仍 200 + 空串；③ 破坏验证：把 401 改成 200 空串 ⇒ 用例红。
-- **⑥ 边界**：鉴权实现与错误码归本仓；core 的「响亮失败 / 启动期探测」归 `CORE-V2-P1A-RESOLVE-AUTH`；两侧同批合入。
-
 #### 2026-11-30 v2.0 门禁：本仓不新立单（附理由）
 
 > 来源：`tellurion-docs:docs/design/v2-0-target-architecture.md` §4/§6/§9。本仓有目标增量（只读研究快照导出、按 S3 加日频宽度），但都**没有可开工条件**，故只登记判断，不立空单。

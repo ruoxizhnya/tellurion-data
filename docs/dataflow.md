@@ -102,7 +102,7 @@ core（回测/实盘）   analytics（基准/归因）   strategy（资产）   
 | 分段 | 来源 / 口径 | 说明 |
 |---|---|---|
 | `<频率>` | `store.versionSource` | `1d` 读日线表；`1m` 读分钟表；`15m` 不物化，按 1m 表取（与取数口径同一处映射） |
-| `<水位日期>` | `MAX(时间列)` | 该频率表的批次水位；**空表返回空串**，由 aggregator 以 409 `empty_data_version` 拒收，不编造 `1d:0` |
+| `<水位日期>` | `MAX(时间列)` | 该频率表的批次水位；**空表返回空串** ⇒ resolve 回 200 + 空 `data_version`（未登记，DATA-V2-RESOLVE-AUTH），既不编造 `1d:0` 也不拒收 |
 | `+n=<行数>` | `COUNT(*)` | **该频率表全表行数**，不是本次窗口 / 票池的行数。补历史不改水位时它仍会变，是批次规模坐标 |
 | `#c=<16hex>` | `internal/serving/version.go` | 内容指纹 = sha256(解析后票池 + 数据集确定性编码 digest) 前 16 位，与 `Dataset.Digest` 同源 |
 
