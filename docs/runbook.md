@@ -145,9 +145,11 @@ go run ./cmd/dataservice -addr 127.0.0.1:8081
 ```
 
 **已知影响（如实）**：现有 dev 栈（`tellurion-next` / `tellurion-realauth` 的 data-service）
-用的是 `postgres:16-alpine`，**没有** TimescaleDB。它们要在这道门默认生效后继续起，必须在
-自己的部署面显式加 `DATA_TIMESCALE_VERIFY=off`（或换到装扩展的库）。本仓不改别人的
-compose；这条只登记在这里，部署面的改动归各自仓。
+用的是 `postgres:16-alpine`，**没有** TimescaleDB。它们的覆盖层已在
+`tellurion:deploy/compose/{isolated-test,real-auth}.override.yml` 里给 data-service 钉了
+`DATA_TIMESCALE_VERIFY: "off"`。**这两个栈一旦被 recreate（`docker compose up -d` 重建容器）就会撞上本门**；
+要保留旧形态必须让那行 `off` 留在覆盖层里，删掉 / 改成 `required` 即拒起。v2 验证另起一套指向
+`127.0.0.1:15433` 的钉版本库，不要复用这两个栈当宽表证据。
 
 门只覆盖"接了库"的进程：`DATABASE_URL` 为空时是既有的"明确没接线"503 形态，不触发本门。
 
