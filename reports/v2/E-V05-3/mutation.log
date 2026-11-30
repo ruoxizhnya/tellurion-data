@@ -5,3 +5,25 @@ time (local)      : 2026-12-01
 状态              : 未执行 —— 本条尚无产物可破坏
 原因              : D-11 未施工；账本依赖 D-01 湖与 D-09 目录矩阵
 重开条件          : 见 UNCOVERED.md「重开条件」三段；落地后在此追加真实破坏验证记录
+
+=== D-11 · DATA-V2-W1-COST-LEDGER / mutation #2（超预算必须拦住） ===
+time (local)      : 2026-12-01
+command           : go test ./internal/catalog -run TestCostLedger -count=1
+asset             : internal/catalog/cost.go
+sha256 (before)   : EE6076E5EF8D4D782B9B46260CA5988684091B205B522159C285DEC642512019  cost.go
+
+--- 破坏 ① 把超预算判定改成恒 false（OverBudget 恒返回 false，等于账本永不超支） ---
+  exit code       : 1   (expected non-zero)
+  failure         : FAIL —— TestCostLedger: 默认账本至少要有一条超预算项（否则拦截规则没有被验证）
+  restore         : 从备份整文件覆盖回原路径
+  sha256 (restore): EE6076E5EF8D4D782B9B46260CA5988684091B205B522159C285DEC642512019
+  byte-identical  : True
+  exit code       : 0   (expected 0)
+
+--- 破坏 ② 把单行 Check 改成恒放行（超预算不返回 ErrApprovalRequired） ---
+  exit code       : 1   (expected non-zero)
+  failure         : FAIL —— TestCostLedger: An error is expected but got nil
+  restore         : 从备份整文件覆盖回原路径
+  sha256 (restore): EE6076E5EF8D4D782B9B46260CA5988684091B205B522159C285DEC642512019
+  byte-identical  : True
+  exit code       : 0   (expected 0)

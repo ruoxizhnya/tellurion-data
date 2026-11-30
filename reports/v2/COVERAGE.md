@@ -17,7 +17,7 @@
 
 - `E-V04-3` — D-02 宽表 boot（hypertable 证据：`explain.txt` + `report.md`），当前未覆盖
 - `E-V05-1` — D-09 数据目录矩阵（`coverage-matrix.csv` + `report.md`，已交付）
-- `E-V05-3` — D-11 成本账本（`cost-ledger.csv`），当前未覆盖
+- `E-V05-3` — D-11 成本账本（`cost-ledger.csv` + `report.md`，已交付）
 - `E-V16-1` — D-15 数据宽度矩阵（`width-matrix.csv`），当前未覆盖
 - `E-V21-2` — D-07 一致性审计（`consistency.md`），当前未覆盖
 - `E-V44-1` — D-21/D-22 湖与宽表真实证据（`lake-roundtrip.md` 等），当前未覆盖
