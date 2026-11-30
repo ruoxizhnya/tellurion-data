@@ -15,8 +15,7 @@
 
 ## [R]/[Q] 登记项
 
-- `E-V04-3` — D-02 宽表 boot（hypertable 证据：`explain.txt` = `pg_extension`/`hypertables`/`EXPLAIN` 含
-  `Chunks excluded during startup: 9`/行数抽样，`report.md` = 判据逐条与落选表实测依据；已交付）
+- `E-V04-3` — D-02 宽表 boot（hypertable 证据：`explain.txt` + `report.md`），当前未覆盖
 - `E-V05-1` — D-09 数据目录矩阵（`coverage-matrix.csv` + `report.md`）＋ D-13 统一质量门与 SLO（`quality-gate.md`），已交付
 - `E-V05-3` — D-11 成本账本（`cost-ledger.csv` + `report.md`，已交付）
 - `E-V16-1` — D-15 数据宽度矩阵（`width-matrix.csv`），当前未覆盖
