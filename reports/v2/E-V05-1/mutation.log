@@ -204,3 +204,21 @@ sha256 (before)   : 0A222219FF1358FF390DDF3F6198BDFD594A9D646DEBA299BE3282A4F3E1
   sha256 (restore): 97C1B3FD58EF40E87AABD91ED9693506317BBED9C961B68B377CF2EFFB764E81
   byte-identical  : True
   exit code       : 0   (expected 0)
+
+=== W1-00 门禁自检 / mutation #9（登记结构改为 COVERAGE.d/，每会话一文件） ===
+time (local)      : 2026-12-01
+动机              : 共享的 reports/v2/COVERAGE.md 已被并行会话卷进别人的提交三次
+                    （最近一次是 D-02 的 E-V04-3 登记行被带进 D-13 的 commit），拆成
+                    reports/v2/COVERAGE.d/<会话>.md 一文件一登记；新增 R-F 跨文件重复、R-G §3 白名单
+注入 A            : 新增 COVERAGE.d/zz-injection.md，重复登记 E-V05-1
+  exit code       : 1   (expected non-zero)
+  failure         : FAIL —— R-F：E-V05-1 同时出现在 d-09-catalog-matrix.md 与 zz-injection.md
+注入 B            : 同一文件改为登记自造编号 E-V99-9
+  exit code       : 1   (expected non-zero)
+  failure         : FAIL —— R-G：E-V99-9 不在设计 §3 验收矩阵
+restore           : 删除注入文件，未改动任何既有登记文件
+sha256 (before)   : 8D763086029D947D8CA8CCCE231FE02498368340A6C6227157F5DE5F7C4AA88B
+                    （COVERAGE.d 五个登记文件逐个 SHA256 后聚合再取的 SHA256）
+sha256 (restore)  : 8D763086029D947D8CA8CCCE231FE02498368340A6C6227157F5DE5F7C4AA88B
+byte-identical    : True
+exit code         : 0   (expected 0)
