@@ -12,7 +12,7 @@
   退出码与还原前后 SHA256（`TestPITContract`，在 `internal/normalize` 执行）；
   `design-defect.md` 记「设计 §3 给本项的判据命令指向 `internal/schema` 是空跑」这条待统一修设计的缺陷
 
-## D-16 追加：声明面腿（归属同上条 [T]，不另立编号）
+## D-16 追加：声明面腿（归属同上条存量证据，不另立编号）
 
 - 2026-12-01 D-16 `DATA-V2-W1-NEW-ASSET-DECL`（`I-V16.P3`）交付四类新资产的**声明面**：
   `declarations_{options,convertible,futures,overseas}.go` + `builtinSpecs()` 四行登记 +
