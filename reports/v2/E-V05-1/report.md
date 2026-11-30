@@ -30,7 +30,22 @@
 `ErrUnregistered`，不给默认放行；`catalog.Lookup` 对未登记键返回 `ok=false`。
 用例 `TestUnregisteredRejected` 覆盖「已登记放行 / 未登记拒绝 / 空键拒绝」。
 
-## 3. 复现
+## 3. 分层与生产准入（D-10 交付）
+
+`internal/catalog/tier.go` 落 P0~P4 分层与两条硬规则：
+
+- **分层缺失默认 P4**：`TierOf(未声明键)` 返回 P4，`Entry.ProductionEligible()` 为 false；
+  目录里的 24 项必须逐项显式分层（`MissingTierDeclarations` 为空），靠缺省兜底不算评估。
+- **只有 P0~P2 可进生产**：P3（外盘/衍生品）与 P4（另类）可采集可研究，但不得直接进生产特征；
+  升级要走 V-05.P3 的边际贡献评估。
+- **非法分层值在登记时失败**：`ParseTier` 严格匹配 P0~P4（`p0`/`P00`/空串都拒），
+  给未登记资产分层返回 `ErrUnregistered`。
+
+分层归属：P0 = 日线/分钟线/实时快照/主数据与日历；P1 = 财报/每日估值/分红/成分/ETF 份额/两融/解禁质押；
+P2 = 宏观序列与日历/板块/龙虎榜涨停池/公告新闻热搜/资金流；P3 = 境外日线/汇率/美债与 VIX/期权/可转债/国债期货；
+P4 = 治理名单。用例 `TestTier` 覆盖上述三条规则，破坏验证见 `mutation.log` mutation #6。
+
+## 4. 复现
 
 矩阵由 `internal/catalog.DefaultRegistry().CSV()` 渲染，`TestCoverageMatrix` 会把它与
 入库 CSV **逐字节比对**：改表不重生成即红。重生成方式（临时程序不留在仓内）：
@@ -39,9 +54,8 @@
 // 例：go run 一个调用 catalog.DefaultRegistry().CSV() 并写文件的小程序
 ```
 
-## 4. 尚未覆盖的部分（不写「通过」）
+## 5. 尚未覆盖的部分（不写「通过」）
 
 - 24 项的运维侧取值（真实存储量、延迟实测、SLO 达标率）本表只登记**口径**，数值待
   D-01（`internal/lake`）与 D-21/D-22 证据落地后由 E-V44-1 补齐；
-- 分层（P0~P4）与生产准入判定在 D-10 的 `tier.go` 落地，本报告不重复其验收；
 - 未接入 10 项的接入证据不在本条范围，按各计划批次任务单验收。

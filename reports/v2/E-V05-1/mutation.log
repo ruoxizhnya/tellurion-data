@@ -128,3 +128,25 @@ command           : go test ./internal/repoguard -run TestV2Evidence -count=1
   sha256 (restore): A02CBF06DB6A23D2E88521410E93D3F063E620991BE4C782EC28156460E9FBF7  coverage-matrix.csv
   byte-identical  : True
   exit code       : 0   (expected 0)
+
+=== D-10 · DATA-V2-W1-CATALOG-TIER / mutation #6（分层规则与生产准入） ===
+time (local)      : 2026-12-01
+command           : go test ./internal/catalog -run TestTier -count=1
+asset             : internal/catalog/tier.go
+sha256 (before)   : C10325A793F8590BD1B4D2D082C254D3A57B6C43D2BEF249300027704760600F  tier.go
+
+--- 破坏 ① 把「只有 P0~P2 准入」改成一律放行（return tierRank(k) <= tierRank(productionTop) -> return true） ---
+  exit code       : 1   (expected non-zero)
+  failure         : FAIL —— TestTier: 缺省 P4 不得进生产 / fx_cnh 是 P3 不得进生产 / global_ohlcv 是 P3 不得进生产 / offshore_rates_risk 是 P3 不得进生产
+  restore         : 从备份整文件覆盖回原路径
+  sha256 (restore): C10325A793F8590BD1B4D2D082C254D3A57B6C43D2BEF249300027704760600F
+  byte-identical  : True
+  exit code       : 0   (expected 0)
+
+--- 破坏 ② 把缺省分层从 P4 改成 P0（const defaultTier = TierP4 -> TierP0） ---
+  exit code       : 1   (expected non-zero)
+  failure         : FAIL —— TestTier: 缺省分层必须是 P4 / 缺省 P4 不得进生产 / 未在策略里声明的键走缺省 P4
+  restore         : 从备份整文件覆盖回原路径
+  sha256 (restore): C10325A793F8590BD1B4D2D082C254D3A57B6C43D2BEF249300027704760600F
+  byte-identical  : True
+  exit code       : 0   (expected 0)
