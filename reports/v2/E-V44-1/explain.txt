@@ -1,0 +1,72 @@
+# E-V44-1 / D-22 · Timescale 实跑 SQL 与输出
+# 实例：tellurion-timescale-verify:15433（独立 project）
+# 库：v04_hypertable_test
+# 采集日：2026-12-01
+
+$ docker exec tellurion-timescale-verify psql -U postgres -d v04_hypertable_test -c "select version();"
+                                         version
+-----------------------------------------------------------------------------------------
+ PostgreSQL 16.6 on x86_64-pc-linux-musl, compiled by gcc (Alpine 14.2.0) 14.2.0, 64-bit
+(1 row)
+
+$ docker exec tellurion-timescale-verify psql -U postgres -d v04_hypertable_test -c "select extname, extversion from pg_extension order by 1;"
+   extname   | extversion
+-------------+------------
+ plpgsql     | 1.0
+ timescaledb | 2.17.2
+(2 rows)
+
+$ docker exec tellurion-timescale-verify psql -U postgres -d v04_hypertable_test -c "select hypertable_name, num_chunks from timescaledb_information.hypertables order by 1;"
+ hypertable_name | num_chunks
+-----------------+------------
+ daily_basic     |          0
+ global_ohlcv    |          0
+ ohlcv_daily_qfq |          3
+ ohlcv_minute    |         10
+ realtime_quote  |          0
+(5 rows)
+
+$ docker exec tellurion-timescale-verify psql -U postgres -d v04_hypertable_test -c "select chunk_name, range_start, range_end from timescaledb_information.chunks where hypertable_name='ohlcv_daily_qfq' order by range_start;"
+    chunk_name     |      range_start       |       range_end
+-------------------+------------------------+------------------------
+ _hyper_3_11_chunk | 2025-12-08 00:00:00+00 | 2026-01-07 00:00:00+00
+ _hyper_3_12_chunk | 2026-01-07 00:00:00+00 | 2026-02-06 00:00:00+00
+ _hyper_3_13_chunk | 2026-02-06 00:00:00+00 | 2026-03-08 00:00:00+00
+(3 rows)
+
+$ docker exec tellurion-timescale-verify psql -U postgres -d v04_hypertable_test -c "select count(*) as rows, count(distinct symbol) as symbols, count(distinct trade_date) as days, min(trade_date), max(trade_date) from market.ohlcv_daily_qfq;"
+ rows | symbols | days |    min     |    max
+------+---------+------+------------+------------
+   60 |       2 |   30 | 2026-01-05 | 2026-02-13
+(1 row)
+
+$ docker exec tellurion-timescale-verify psql -U postgres -d v04_hypertable_test -c "EXPLAIN (ANALYZE, BUFFERS) SELECT symbol, trade_date, open, high, low, close, volume FROM market.ohlcv_daily_qfq WHERE trade_date = DATE '2026-01-20' ORDER BY symbol;"
+                                                                          QUERY PLAN
+---------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Sort  (cost=4.47..4.48 rows=3 width=102) (actual time=0.067..0.068 rows=2 loops=1)
+   Sort Key: _hyper_3_12_chunk.symbol
+   Sort Method: quicksort  Memory: 25kB
+   Buffers: shared hit=5
+   ->  Bitmap Heap Scan on _hyper_3_12_chunk  (cost=1.27..4.44 rows=3 width=102) (actual time=0.006..0.007 rows=2 loops=1)
+         Recheck Cond: (trade_date = '2026-01-20'::date)
+         Heap Blocks: exact=1
+         Buffers: shared hit=2
+         ->  Bitmap Index Scan on _hyper_3_12_chunk_ohlcv_daily_qfq_trade_date_idx  (cost=0.00..1.27 rows=3 width=0) (actual time=0.002..0.002 rows=2 loops=1)
+               Index Cond: (trade_date = '2026-01-20'::date)
+               Buffers: shared hit=1
+ Planning:
+   Buffers: shared hit=802
+ Planning Time: 5.687 ms
+ Execution Time: 0.120 ms
+(15 rows)
+
+# 判读：表有 3 个 chunk；查询日 2026-01-20 落在 _hyper_3_12_chunk
+# [2026-01-07, 2026-02-06) 内，计划里只出现该 chunk，_hyper_3_11_chunk
+# 与 _hyper_3_13_chunk 均未被扫描 = chunk exclusion。TimescaleDB 2.17.2
+# 未额外打印 "Chunks excluded during startup" 行，故用 chunk 区间表 + 计划
+# 中的单一 chunk 交叉取证。
+
+# 行数抽样（same window, COPY CSV）：
+$ docker exec tellurion-timescale-verify psql -U postgres -d v04_hypertable_test -c "\copy (SELECT symbol, trade_date, open, high, low, close, volume, turnover, trade_days, visible_at FROM market.ohlcv_daily_qfq WHERE trade_date BETWEEN DATE '2026-01-05' AND DATE '2026-02-13' ORDER BY symbol, trade_date) TO '/tmp/d22_sample.csv' WITH (FORMAT csv, HEADER true)"
+COPY 60
+# 产物：reports/v2/E-V44-1/row-sample.csv（60 行）

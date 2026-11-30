@@ -1,18 +1,17 @@
-# E-V44-1 · 未覆盖声明
+# E-V44-1 · 覆盖状态说明（历史声明）
 
-- 任务：D-21 `DATA-V2-W1-V1-LAKE-EVIDENCE`（`I-V44.P1`）与 D-22 `DATA-V2-W1-V1-WIDE-EVIDENCE`（`I-V44.P2`）
-- 应产出的证据：`reports/v2/E-V44-1/{lake-roundtrip.md,identity.md,matrix-summary.md}`（D-22 另有
-  `wide-table.md` / `explain.txt` / `row-sample.csv` / `two-state-hash.csv`）
+- 任务：D-21 / D-22 `DATA-V2-W1-V1-{LAKE,WIDE}-EVIDENCE`（`I-V44.P1/P2`）
+- 当前状态：**P1/P2 已覆盖**。真实证据见同目录 `lake-roundtrip.md`、`identity.md`、
+  `matrix-summary.md`、`wide-table.md`、`explain.txt`、`row-sample.csv`、`two-state-hash.csv`。
+- P3/P4（事件引擎 / 风控防火墙）仍**未覆盖**，归 W2 的 `I-V44.P3/P4`；本目录不宣称它们通过。
 
-## 原因
+## 原因（原未覆盖声明）
 
-W1 尚未施工 D-21/D-22：这两条是「用真实数据证明 V1 结论仍成立」，前置是 D-01（湖）、
-D-03（数据集身份）、D-09（目录矩阵）与 W1-02（钉版本 TimescaleDB 容器）；目前四者都未就绪，
-任何证据都只能是抄设计稿的假数据。本条声明未覆盖。
+W1 施工前湖/宽表证据未落地。该前置已满足：湖侧 60 行真实 Timescale 数据写读复算
+`content_hash=26483636…095d`；宽表侧 Timescale 2.17.2 / 3 chunks / `EXPLAIN` 只扫
+`_hyper_3_12_chunk`；两态 `dataset_snapshot_hash=94c7fc93…e1d2c` 相同。
 
 ## 重开条件
 
-1. D-01、D-03、D-09 落地，且 W1-02 容器 healthy（D-22 的宽表腿只能在它上面取）；
-2. D-21/D-22 按六字段任务单落地，按 ADR-047 D6 六项证据格式产出上述文件；
-3. 破坏验证（湖回读少一列 / 宽表 `EXPLAIN` 失去 chunk exclusion 必须红）记录进
-   `mutation.log`，随后删除本文件。
+若上述证据文件被删除或失效，或 `go test ./internal/repoguard -run TestV2Evidence -v`
+不再能覆盖 `E-V44-1`，则 P1/P2 回到未覆盖状态；P3/P4 始终以 W2 的 E-V44-1 证据为准。

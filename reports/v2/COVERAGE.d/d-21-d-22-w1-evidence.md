@@ -6,5 +6,5 @@
 ## [R]/[Q] 登记项
 
 - `E-V44-1` — V1 五要素的湖/宽表证据：`lake-roundtrip.md`、`identity.md`、`matrix-summary.md`、
-  `wide-table.md`、`explain.txt`、`row-sample.csv`、`two-state-hash.csv`（D-21/D-22 交付；
-  交付前由同目录 `UNCOVERED.md` 声明未覆盖，交付后替换）。
+  `wide-table.md`、`explain.txt`、`row-sample.csv`、`two-state-hash.csv`（D-21/D-22 已交
+  P1/P2；P3/P4 明确标未覆盖，归 W2）。

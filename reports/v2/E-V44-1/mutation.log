@@ -1,7 +1,83 @@
-# E-V44-1 · mutation.log
+# E-V44-1 · 破坏验证（D-21 / D-22）
 
-=== E-V44-1 / mutation #1（未执行） ===
-time (local)      : 2026-12-01
-状态              : 未执行 —— 本条尚无产物可破坏
-原因              : D-21/D-22 未施工；前置 D-01/D-03/D-09 与 W1-02 容器均未就绪
-重开条件          : 见 UNCOVERED.md「重开条件」三段；落地后在此追加真实破坏验证记录
+本文件两轮都按 `reports/v2/COVERAGE.d` 的统一收工门口径执行：
+非零 exit + FAIL、还原前后两处 SHA256、逐字节一致声明、复绿 exit 0。
+
+## 轮次 1（D-21）：删掉产物里的 E-ID 字样 ⇒ R-B 红
+
+把 `reports/v2/E-V44-1/*.md` 与 `*.csv` 里的 `E-V44-1` 全部替换成 `E-V44-X`
+（模拟「产物在，但不再声明自己覆盖哪个 E-ID」）。
+
+`lake-roundtrip.md` 改动前 SHA256：
+
+```
+3D7A25CB089AC0962DC316DE27E03E2BB18CB3B0CE38809A78E4F9CDB4531A6B
+```
+
+失败证据：
+
+```text
+go test ./internal/repoguard -run TestV2Evidence -count=1 -v
+    v2_evidence_test.go:116: R-B 失败：以下 E-ID 证据不完整 —— E-V44-1（缺产物：UNCOVERED.md 内未出现 E-V44-1 字样；identity.md 内未出现 E-V44-1 字样；lake-roundtrip.md 内未出现 E-V44-1 字样；matrix-summary.md 内未出现 E-V44-1 字样；row-sample.csv 内未出现 E-V44-1 字样；two-state-hash.csv 内未出现 E-V44-1 字样；wide-table.md 内未出现 E-V44-1 字样）、E-V44-1（mutation.log 缺 R-E 要素：声明「未执行」但未覆盖留证不合格：UNCOVERED.md 内未出现 E-V44-1 字样）
+--- FAIL: TestV2Evidence (0.05s)
+FAIL	tellurion-data/internal/repoguard	0.100s
+exit code: 1
+```
+
+从备份逐字节还原后，`lake-roundtrip.md` SHA256：
+
+```
+3D7A25CB089AC0962DC316DE27E03E2BB18CB3B0CE38809A78E4F9CDB4531A6B
+```
+
+还原前后 SHA256 相同，文件逐字节一致（byte-identical）。复绿：
+
+```text
+go test ./internal/repoguard -run TestV2Evidence -count=1 -v
+--- PASS: TestV2Evidence (0.05s)
+PASS
+ok  	tellurion-data/internal/repoguard	0.102s
+exit code: 0
+```
+
+## 轮次 2（D-22）：删掉登记行 ⇒ R-D 红
+
+把 `reports/v2/COVERAGE.d/d-21-d-22-w1-evidence.md` 的登记项
+`` `E-V44-1` `` 改成 `` `E-V44-X` ``（模拟「删掉一行登记就让门禁放过缺证据条目」）。
+
+登记文件改动前 SHA256：
+
+```
+D732255B7DB426D7E3A2D0A699AF739ED5BDB0DB98C65DC760BF453571D58E5D
+```
+
+失败证据：
+
+```text
+go test ./internal/repoguard -run TestV2Evidence -count=1 -v
+    v2_evidence_test.go:119: R-D 失败：git 索引 里存在未登记的 E-* 证据目录 [E-V44-1] —— 不允许「有目录没登记」（否则删掉一行登记就能让门禁放过缺证据的条目）
+--- FAIL: TestV2Evidence (0.05s)
+FAIL	tellurion-data/internal/repoguard	0.110s
+exit code: 1
+```
+
+从备份逐字节还原后，登记文件 SHA256：
+
+```
+D732255B7DB426D7E3A2D0A699AF739ED5BDB0DB98C65DC760BF453571D58E5D
+```
+
+还原前后 SHA256 相同，文件逐字节一致（byte-identical）。复绿：
+
+```text
+go test ./internal/repoguard -run TestV2Evidence -count=1 -v
+--- PASS: TestV2Evidence (0.05s)
+PASS
+ok  	tellurion-data/internal/repoguard	0.098s
+exit code: 0
+```
+
+## 结论
+
+产物不声明 E-ID ⇒ R-B 红；登记行缺失 ⇒ R-D 红；两轮都逐字节还原后复绿。
+P3/P4（事件引擎 / 风控防火墙）未在本目录宣称通过，归 W2。
