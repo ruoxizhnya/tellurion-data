@@ -46,6 +46,7 @@ import (
 	"tellurion-data/internal/sources"
 	"tellurion-data/internal/store"
 	"tellurion-data/internal/sync"
+	"tellurion-data/internal/timescale"
 	"tellurion-data/internal/transport/tushare"
 )
 
@@ -244,6 +245,14 @@ const (
 // authOption 由 main 按鉴权三态选定（enforced / locked / open），本函数只负责装上。
 func build(authOption httpapi.Option) (*httpapi.Server, func(), error) {
 	authorizer := authOption
+
+	// TimescaleDB 门（ADR-047 D3/D6）的开关先解析：拼错要立刻拒绝启动，
+	// 不能等到连上库才发现（默认 required = fail-closed，关掉必须显式且留痕）。
+	mode, err := parseTimescaleMode(os.Getenv(timescaleVerifyEnv))
+	if err != nil {
+		return nil, nil, err
+	}
+
 	dsn := strings.TrimSpace(os.Getenv("DATABASE_URL"))
 	if dsn == "" {
 		return httpapi.New(nil, authorizer), nil, nil
@@ -262,6 +271,14 @@ func build(authOption httpapi.Option) (*httpapi.Server, func(), error) {
 	pool, err := store.Open(ctx, dsn)
 	if err != nil {
 		return nil, nil, err
+	}
+
+	// 宽表门在 DDL 之前：扩展缺失/版本过低/查询失败一律退出进程并打印修复命令
+	// （ADR-047 D3「V1 硬门禁」）。**不能**放在 `applySchema` 之后 —— 0002 迁移会
+	// 顺手 `CREATE EXTENSION`，排在后面就等于把"没装扩展"悄悄补成"装好了"。
+	if gateErr := applyTimescaleGate(ctx, pool, mode); gateErr != nil {
+		pool.Close()
+		return nil, nil, gateErr
 	}
 
 	// 降级启动（G4 ⑤）：DDL 失败不退出进程。数据端点由 availability 门
@@ -605,6 +622,52 @@ func readinessCheck(pool *pgxpool.Pool) func(context.Context) error {
 type execer interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+// timescaleVerifyEnv 是 TimescaleDB 启动门的开关（runbook §1.5）。
+const timescaleVerifyEnv = "DATA_TIMESCALE_VERIFY"
+
+// timescaleMode 是开关的两个合法取值；没有"未设置"这个第三态 —— 未设置即 required。
+type timescaleMode string
+
+const (
+	// timescaleRequired 是默认口径（ADR-047 D3：V1 硬门禁，缺失即 fail-closed）。
+	timescaleRequired timescaleMode = "required"
+	// timescaleOff 是显式关闭（本地只跑单库/研究形态）；关掉这件事必须留一行启动日志。
+	timescaleOff timescaleMode = "off"
+)
+
+// parseTimescaleMode 解析开关。
+//
+// 默认（空）= `required`：照 ADR-047 D3，**不设置就是硬门禁**，不搞"没配就放行"。
+// 未知值拒绝启动（与 `AUTH_INSECURE_EXPOSURE` 同口径：拼错不许静默落回默认态）。
+func parseTimescaleMode(raw string) (timescaleMode, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "required", "on":
+		return timescaleRequired, nil
+	case "off", "disabled":
+		return timescaleOff, nil
+	default:
+		return "", fmt.Errorf("%s=%q 不合法：只接受 required（默认，fail-closed）或 off（显式关闭，启动日志会记录一行 WARNING）", timescaleVerifyEnv, raw)
+	}
+}
+
+// applyTimescaleGate 在启动期执行 TimescaleDB 门。
+//
+// required：`timescale.Boot` 失败（扩展缺失/版本 < 门槛/查询失败）⇒ 返回错误，
+// 由 `main` 打成 `log.Fatalf`；错误文本自带 `psql -c "CREATE EXTENSION …"` 修复命令。
+// off：只打一行 WARNING 说明"这道门被关掉了"，让日志里查得到是谁关的。
+func applyTimescaleGate(ctx context.Context, q timescale.Querier, mode timescaleMode) error {
+	if mode == timescaleOff {
+		log.Printf("data-service: WARNING %s=off：跳过 TimescaleDB 启动门，当前库不保证是 hypertable 宽表（本地研究形态；v2 验证/V1 验收 profile 必须为 required）", timescaleVerifyEnv)
+		return nil
+	}
+	version, err := timescale.Boot(ctx, q)
+	if err != nil {
+		return fmt.Errorf("timescaledb boot gate failed（%s=%s，ADR-047 D3 硬门禁）: %w", timescaleVerifyEnv, timescaleRequired, err)
+	}
+	log.Printf("data-service: timescaledb %s >= %s ok（hypertable 宽表门已过）", version, timescale.MinVersion)
+	return nil
 }
 
 // applySchema 按序执行本仓的建表/加列语句（幂等，可重入），再跑受保护的

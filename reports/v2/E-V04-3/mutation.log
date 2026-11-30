@@ -45,7 +45,32 @@ sha256 after   : 0545135b6bb67ef5339620cb3238696fa757c6d4426cdb11d37f2e65e6cf53c
 复跑 command   : go test ./internal/timescale -count=1（随后 go build ./...）
 复跑 exit code : 0（ok tellurion-data/internal/timescale 0.904s；go build ./... exit 0）
 
-=== 复跑口径（任何人都能重放这两条）===
+=== E-V04-3 / mutation #3（补单 DATA-V2-W1-TIMESCALE-BOOT-WIRING）：把启动门改回 Warn ===
+time (local)   : 2026-12-01
+mutation       : cmd/dataservice/main.go · applyTimescaleGate() 里 `timescale.Boot` 失败分支由
+                 `return fmt.Errorf("timescaledb boot gate failed …")` 改为
+                 `log.Printf("…WARNING…")` + `return nil`（即主任点出的"服务照样能起"形态）
+command        : go test ./cmd/dataservice -count=1 -v -run
+                 'TestTimescaleGateFailsClosed|TestBuildGateAgainstBareDatabase'
+                 （TIMESCALE_TEST_BARE_DSN=<…>/v04_noext_test）
+exit code      : 1
+失败证据       :
+    main_test.go:494: 门没有失败：required 下缺扩展/低版本必须启动失败（ADR-047 D3）
+        --- FAIL: TestTimescaleGateFailsClosed/required_+_扩展缺失
+        --- FAIL: TestTimescaleGateFailsClosed/required_+_版本过低
+        --- FAIL: TestTimescaleGateFailsClosed/required_+_查询失败
+    --- FAIL: TestTimescaleGateFailsClosed (0.05s)
+    main_test.go:550: 无扩展库 + required 竟然 build 成功：ADR-047 D3 的 fail-closed 没接上
+    --- FAIL: TestBuildGateAgainstBareDatabase (0.14s)
+    FAIL	tellurion-data/cmd/dataservice	0.226s
+sha256 before  : 1ce2571194cab63be9b4d90cba65f8645eedecfd9477d5568291250bfc5b6e28
+sha256 after   : 1ce2571194cab63be9b4d90cba65f8645eedecfd9477d5568291250bfc5b6e28
+还原方式       : Copy-Item "$env:TEMP\v04bak\main.go" cmd/dataservice/main.go -Force
+一致性声明     : 还原后与改坏前**逐字节一致**（SHA256 完全相同，byte-identical）
+复跑 command   : go test ./cmd/dataservice -count=1 -run 'TestParseTimescaleMode|TestTimescaleGate|TestBuildGateAgainstBareDatabase'
+复跑 exit code : 0（ok tellurion-data/cmd/dataservice 0.274s）
+
+=== 复跑口径（任何人都能重放这三条）===
 1. docker ps → `tellurion-timescale-verify` healthy（2.17.2-pg16，只映射 127.0.0.1:15433）；
 2. 建两个临时库：
    psql -U postgres -d postgres -c "CREATE DATABASE v04_hypertable_test TEMPLATE template0"
@@ -53,3 +78,5 @@ sha256 after   : 0545135b6bb67ef5339620cb3238696fa757c6d4426cdb11d37f2e65e6cf53c
 3. export TIMESCALE_TEST_DSN=postgres://postgres:postgres@127.0.0.1:15433/v04_hypertable_test?sslmode=disable
    export TIMESCALE_TEST_BARE_DSN=postgres://postgres:postgres@127.0.0.1:15433/v04_noext_test?sslmode=disable
 4. go test ./internal/timescale -count=1（应 PASS）；改坏 verify.go / ddl.go 后应 exit code 1。
+5. go test ./cmd/dataservice -count=1 -run 'TestParseTimescaleMode|TestTimescaleGate|TestBuildGateAgainstBareDatabase'
+   （应 PASS）；把启动门改回 Warn 后应 exit code 1。

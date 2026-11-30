@@ -18,6 +18,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -30,12 +31,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/ruoxizhnya/tellurion-kit/auth"
 
 	"tellurion-data/internal/assembly"
 	"tellurion-data/internal/httpapi"
 	"tellurion-data/internal/ingest"
 	"tellurion-data/internal/store"
+	"tellurion-data/internal/timescale"
 )
 
 // tokensWithSecret 造一个启用鉴权的 TokenService（与 build() 的入参同形）。
@@ -365,4 +368,199 @@ func readOwnSource(t *testing.T) string {
 		t.Fatalf("读 main.go：%v", err)
 	}
 	return string(src)
+}
+
+// ---- TimescaleDB 启动门（`DATA-V2-W1-TIMESCALE-BOOT-WIRING` / ADR-047 D3）----
+
+// timescaleStubRow / timescaleStubQuerier 是 `timescale.Querier` 的最小替身：
+// 启动门的判据是"失败时返回带修复命令的错误"，与真库无关，所以主体用替身跑；
+// 真库腿在 `TestBuildGateAgainstBareDatabase`（opt-in）里补。
+type timescaleStubRow struct {
+	version string
+	err     error
+}
+
+func (r timescaleStubRow) Scan(dest ...any) error {
+	if r.err != nil {
+		return r.err
+	}
+	if len(dest) != 1 {
+		return fmt.Errorf("timescaleStubRow 只支持单列扫描，收到 %d 个目标", len(dest))
+	}
+	out, ok := dest[0].(*string)
+	if !ok {
+		return fmt.Errorf("timescaleStubRow 不支持扫描到 %T", dest[0])
+	}
+	*out = r.version
+	return nil
+}
+
+type timescaleStubQuerier struct{ row pgx.Row }
+
+func (q timescaleStubQuerier) QueryRow(context.Context, string, ...any) pgx.Row { return q.row }
+
+// TestParseTimescaleMode 钉住开关语义：**未设置 = required**（fail-closed 是默认），
+// 只有显式 off/disabled 才关；拼错拒绝启动，不静默落回默认态。
+func TestParseTimescaleMode(t *testing.T) {
+	cases := []struct {
+		raw     string
+		want    timescaleMode
+		wantErr bool
+	}{
+		{"", timescaleRequired, false},
+		{"required", timescaleRequired, false},
+		{"  REQUIRED  ", timescaleRequired, false},
+		{"on", timescaleRequired, false},
+		{"off", timescaleOff, false},
+		{"OFF", timescaleOff, false},
+		{"disabled", timescaleOff, false},
+		{"yes", "", true},
+		{"true", "", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.raw, func(t *testing.T) {
+			got, err := parseTimescaleMode(tc.raw)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("parseTimescaleMode(%q) 应拒绝，却给出 %q", tc.raw, got)
+				}
+				if !strings.Contains(err.Error(), timescaleVerifyEnv) {
+					t.Fatalf("错误文本没点名开关变量：%v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("parseTimescaleMode(%q): %v", tc.raw, err)
+			}
+			if got != tc.want {
+				t.Fatalf("parseTimescaleMode(%q) = %q，want %q", tc.raw, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestTimescaleGateFailsClosed 是启动门的核心判据（需求 3 的替身腿）：
+// 扩展缺失/版本过低必须返回错误且错误里带修复命令；显式 off 时不得误拦。
+func TestTimescaleGateFailsClosed(t *testing.T) {
+	cases := []struct {
+		name    string
+		mode    timescaleMode
+		row     pgx.Row
+		wantErr bool
+		wantRep string
+	}{
+		{
+			name:    "required + 扩展缺失",
+			mode:    timescaleRequired,
+			row:     timescaleStubRow{err: pgx.ErrNoRows},
+			wantErr: true,
+			wantRep: "CREATE EXTENSION IF NOT EXISTS timescaledb;",
+		},
+		{
+			name:    "required + 版本过低",
+			mode:    timescaleRequired,
+			row:     timescaleStubRow{version: "2.13.1"},
+			wantErr: true,
+			wantRep: "ALTER EXTENSION timescaledb UPDATE;",
+		},
+		{
+			name:    "required + 查询失败",
+			mode:    timescaleRequired,
+			row:     timescaleStubRow{err: errors.New("connection refused")},
+			wantErr: true,
+		},
+		{
+			name: "required + 版本达标",
+			mode: timescaleRequired,
+			row:  timescaleStubRow{version: timescale.MinVersion},
+		},
+		{
+			name: "off + 扩展缺失",
+			mode: timescaleOff,
+			row:  timescaleStubRow{err: pgx.ErrNoRows},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := applyTimescaleGate(context.Background(), timescaleStubQuerier{row: tc.row}, tc.mode)
+			if !tc.wantErr {
+				if err != nil {
+					t.Fatalf("不该失败：%v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("门没有失败：%s 下缺扩展/低版本必须启动失败（ADR-047 D3）", tc.mode)
+			}
+			if !strings.Contains(err.Error(), timescaleVerifyEnv) {
+				t.Fatalf("错误文本没点名开关：%v", err)
+			}
+			if tc.wantRep != "" && !strings.Contains(err.Error(), tc.wantRep) {
+				t.Fatalf("错误文本缺修复命令 %q：\n%s", tc.wantRep, err.Error())
+			}
+		})
+	}
+}
+
+// TestTimescaleGateIsWiredIntoBuild 钉住"这一跳有没有接上"。
+//
+// 与 `TestComposeRootWiresTheWriteFace` 同样的诚实口径：起真 PG 不属本套件，
+// 所以用源码断言钉装配顺序——门必须在 `applySchema` **之前**调用（0002 迁移会
+// 顺手建扩展，排到后面就等于把缺失悄悄补上），且必须用 `build()` 里那个 mode。
+func TestTimescaleGateIsWiredIntoBuild(t *testing.T) {
+	src := readOwnSource(t)
+
+	gateIdx := strings.Index(src, "applyTimescaleGate(ctx, pool, mode)")
+	if gateIdx < 0 {
+		t.Fatalf("build() 没有调用 applyTimescaleGate(ctx, pool, mode)：启动门没接上，缺扩展的库照样能起")
+	}
+	schemaIdx := strings.Index(src, "applySchema(ctx, pool)")
+	if schemaIdx < 0 {
+		t.Fatal("build() 里找不到 applySchema(ctx, pool)：源码结构变了，本断言失效，需按新结构重写")
+	}
+	if gateIdx > schemaIdx {
+		t.Error("启动门排在 applySchema 之后：0002 迁移会 CREATE EXTENSION，缺失检查会永远通过")
+	}
+	if !strings.Contains(src, "parseTimescaleMode(os.Getenv(timescaleVerifyEnv))") {
+		t.Error("build() 没有解析 DATA_TIMESCALE_VERIFY：无法显式关闭，也无法拒绝拼错的值")
+	}
+}
+
+// TestBuildGateAgainstBareDatabase 是真库腿（opt-in）：把 `DATABASE_URL` 指向一台
+// **没有** timescaledb 的临时库（`TEMPLATE template0`，与 internal/timescale 的
+// `TIMESCALE_TEST_BARE_DSN` 同一台），断言：
+//
+//	required ⇒ build() 返回错误且带修复命令（进程起不来）；
+//	off      ⇒ build() 不会被这道门误拦（本地单库形态可用）。
+//
+// 未设置环境变量时按本仓约定 skip（不假绿）。
+func TestBuildGateAgainstBareDatabase(t *testing.T) {
+	dsn := strings.TrimSpace(os.Getenv("TIMESCALE_TEST_BARE_DSN"))
+	if dsn == "" {
+		t.Skip("TIMESCALE_TEST_BARE_DSN 未设置：启动门的真库腿只在本机 W1-02 验证容器（127.0.0.1:15433）上跑")
+	}
+	if !strings.Contains(dsn, "/v04_noext_test") && !strings.Contains(dsn, "_test") {
+		t.Fatalf("TIMESCALE_TEST_BARE_DSN 指向的库名不像测试库：%q", dsn)
+	}
+
+	t.Setenv("DATABASE_URL", dsn)
+	t.Setenv(timescaleVerifyEnv, string(timescaleRequired))
+	if _, _, err := build(httpapi.WithAuthorizer(httpapi.NewAuthorizer(tokensWithSecret()))); err == nil {
+		t.Fatal("无扩展库 + required 竟然 build 成功：ADR-047 D3 的 fail-closed 没接上")
+	} else if !strings.Contains(err.Error(), timescale.RepairSQL(timescale.KindMissing)) {
+		t.Fatalf("启动失败文本缺修复命令 %q：\n%s", timescale.RepairSQL(timescale.KindMissing), err.Error())
+	}
+
+	t.Setenv(timescaleVerifyEnv, string(timescaleOff))
+	srv, cleanup, err := build(httpapi.WithAuthorizer(httpapi.NewAuthorizer(tokensWithSecret())))
+	if err != nil {
+		t.Fatalf("显式 off 仍被门拦住：%v", err)
+	}
+	if cleanup != nil {
+		t.Cleanup(cleanup)
+	}
+	if !srv.HasAggregator() {
+		t.Error("off 形态下读面没装上：本地单库形态应照常可用")
+	}
 }

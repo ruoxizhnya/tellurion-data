@@ -36,7 +36,11 @@ go run ./cmd/dataservice -addr 127.0.0.1:8081
 
 - 鉴权三态（2026-11-12）：有 `JWT_SECRET` ⇒ 全闸；无 secret + **回环绑定** + 未声明 ⇒ 进程可起，**读面公开、写面一律 503 `auth_unavailable`**；无 secret + **非回环绑定** + 未声明 ⇒ **拒绝启动**（错误点名「缺 JWT_SECRET 且未声明，绑定地址不是回环」）；要本地开放写面，显式 `AUTH_INSECURE_EXPOSURE=loopback-published`（任意绑定放开，启动 WARN 同时说出写面无鉴权与**实际**绑定地址）。
 - `AUTH_INSECURE_EXPOSURE` 只接受逐字 `loopback-published`；拼错 / 未知值 ⇒ **拒绝启动**（不静默落到默认态）。
-- 启动时会重放本仓 DDL（幂等）；PG 连不上**不再退出**，见 §1.2 与 §5。
+- **TimescaleDB 启动门（2026-12-01，ADR-047 D3）**：`DATA_TIMESCALE_VERIFY` 未设置 = `required` ⇒
+  扩展缺失 / 版本 < 2.17.2 / 查询失败**直接拒绝启动**并打印修复命令；本地只想跑单库的必须显式
+  `DATA_TIMESCALE_VERIFY=off`（启动日志会留一行 WARNING）。取值与本机验证 profile 见 §1.5。
+- 启动时会重放本仓 DDL（幂等）；PG 连不上**不再退出**，见 §1.2 与 §5 —— 但注意：`required` 下
+  TimescaleDB 门的查询失败是**硬失败**，见 §1.5。
 
 第 3 态真输出（2026-11-12，`AUTH_INSECURE_EXPOSURE=loopback-published`，`-addr 0.0.0.0:18092`）：
 
@@ -102,6 +106,50 @@ docker compose -f deploy/compose.yaml up -d --build data
 
 **未执行**：本机 Docker 引擎不可用（`docker info` 报
 `open //./pipe/dockerDesktopLinuxEngine: The system cannot find the file specified`），也没有 `psql`。
+
+### 1.5 TimescaleDB 启动门（`DATA_TIMESCALE_VERIFY`；2026-12-01，ADR-047 D3/D6）
+
+启动流程里有一道**硬门**：`cmd/dataservice` 在建池之后、重放本仓 DDL **之前**调用
+`timescale.Boot()`，检查当前库的 `pg_extension` 是否装了 `timescaledb` 且版本 ≥ **2.17.2**
+（= W1-02 验证容器钉的版本，见 `tellurion:deploy/timescale-verify/pin.txt`）。
+
+| `DATA_TIMESCALE_VERIFY` | 行为 | 用在哪 |
+|---|---|---|
+| **未设置** / `required` / `on` | 扩展缺失 / 版本过低 / 查询失败 ⇒ **拒绝启动**并打印修复命令 | **默认**；v2 验证、V1 验收、生产 |
+| `off` / `disabled` | 跳过这道门；启动日志固定打一行 `WARNING …DATA_TIMESCALE_VERIFY=off…` | 本地只跑单库 / 纯研究形态 |
+| 其它任何值 | **拒绝启动**（拼错不静默落回默认） | —— |
+
+为什么门排在 `applySchema` 之前：`migrations/0002_market_hypertables.sql` 会顺手
+`CREATE EXTENSION IF NOT EXISTS timescaledb`。门若排在 DDL 之后，"没装扩展"会被迁移
+悄悄补成"装好了"，硬门禁就永远通过——那正是 ADR-047 §5.2 否决的"best-effort 降级"。
+
+失败长这样（`required`，库没装扩展；退出码非 0）：
+
+```
+data-service: wiring failed: timescaledb boot gate failed（DATA_TIMESCALE_VERIFY=required，ADR-047 D3 硬门禁）:
+timescaledb 扩展缺失：V1 生产宽表要求 timescaledb >= 2.17.2，当前库 pg_extension 里没有它（…）。
+修复命令：psql "$DATABASE_URL" -c "CREATE EXTENSION IF NOT EXISTS timescaledb;"
+```
+
+按提示装好扩展后重启即可；版本过低时修复命令是 `ALTER EXTENSION timescaledb UPDATE;`。
+**不要**用 `off` 绕过——`off` 只给本地单库用，且日志里会留下痕迹。
+
+**v2 验证 / V1 验收 profile 的取值**：`DATA_TIMESCALE_VERIFY=required`（即默认，别写 off），
+`DATABASE_URL` 指向 W1-02 的钉版本验证容器（`127.0.0.1:15433`，`timescaledb 2.17.2-pg16`）：
+
+```powershell
+$env:Path = [System.Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [System.Environment]::GetEnvironmentVariable('Path','User'); $env:CGO_ENABLED='0'
+$env:DATABASE_URL = 'postgres://postgres:postgres@127.0.0.1:15433/v04_hypertable_test?sslmode=disable'
+$env:DATA_TIMESCALE_VERIFY = 'required'
+go run ./cmd/dataservice -addr 127.0.0.1:8081
+```
+
+**已知影响（如实）**：现有 dev 栈（`tellurion-next` / `tellurion-realauth` 的 data-service）
+用的是 `postgres:16-alpine`，**没有** TimescaleDB。它们要在这道门默认生效后继续起，必须在
+自己的部署面显式加 `DATA_TIMESCALE_VERIFY=off`（或换到装扩展的库）。本仓不改别人的
+compose；这条只登记在这里，部署面的改动归各自仓。
+
+门只覆盖"接了库"的进程：`DATABASE_URL` 为空时是既有的"明确没接线"503 形态，不触发本门。
 
 ## 2. 看日志、算错误率与延迟
 
