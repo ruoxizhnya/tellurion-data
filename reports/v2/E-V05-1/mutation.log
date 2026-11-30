@@ -1,0 +1,42 @@
+# E-V05-1 · mutation.log
+
+=== E-V05-1 / mutation #1（未执行） ===
+time (local)      : 2026-12-01
+状态              : 未执行 —— 本条尚无产物可破坏
+原因              : D-09 未施工；矩阵底表（D-01 湖 + D-03 数据集身份）未落地
+重开条件          : 见 UNCOVERED.md「重开条件」三段；落地后在此追加真实破坏验证记录
+
+=== W1-00 门禁自检 / mutation #0（证据门禁必须真红） ===
+time (local)      : 2026-12-01
+目的              : 证明 `go test ./internal/repoguard -run TestV2Evidence` 在缺证据时 exit 非零，
+                    而不是「用例不存在 → 无匹配用例 → exit 0」的空跑变绿
+command           : go test ./internal/repoguard -run TestV2Evidence -count=1 -v
+
+--- 破坏 ① 删除 reports/v2/E-V05-1/ 整个目录 ---
+  exit code       : 1   (expected non-zero)
+  failing rule    : R-B —— 缺失的 E-ID 列表：E-V05-1（目录缺失）
+  restore         : 从备份整体移回目录
+  sha256 (before) : 262C6285867EC9396F512500F9D1754D3294C67A378139D98DA1FAC8F35C1DD8  UNCOVERED.md
+                    A08D904D7B81EE9AF6ED835C5CFB8D1580F7A5450E9638198B450ABF874E5D21  mutation.log
+  sha256 (restore): 262C6285867EC9396F512500F9D1754D3294C67A378139D98DA1FAC8F35C1DD8  UNCOVERED.md
+                    A08D904D7B81EE9AF6ED835C5CFB8D1580F7A5450E9638198B450ABF874E5D21  mutation.log
+  byte-identical  : True
+  exit code       : 0   (expected 0)
+
+--- 破坏 ② 清空产物 reports/v2/E-V05-1/UNCOVERED.md（长度 0） ---
+  exit code       : 1   (expected non-zero)
+  failing rule    : R-B —— 缺失的 E-ID 列表：E-V05-1（缺产物：UNCOVERED.md 内未出现 E-V05-1 字样）
+  restore         : 从备份覆盖回原文件
+  sha256 (before) : 262C6285867EC9396F512500F9D1754D3294C67A378139D98DA1FAC8F35C1DD8
+  sha256 (restore): 262C6285867EC9396F512500F9D1754D3294C67A378139D98DA1FAC8F35C1DD8
+  byte-identical  : True
+  exit code       : 0   (expected 0)
+
+--- 破坏 ③ 删掉 reports/v2/COVERAGE.md 里 E-V05-1 的登记行 ---
+  exit code       : 1   (expected non-zero)
+  failing rule    : R-D —— git 索引里存在未登记的 E-* 证据目录 [E-V05-1]
+  restore         : 从备份覆盖回原文件
+  sha256 (before) : 91CADD296654F69E925280169B2EDCCC5BBF911B300F7AE3E53AB27211D287D3
+  sha256 (restore): 91CADD296654F69E925280169B2EDCCC5BBF911B300F7AE3E53AB27211D287D3
+  byte-identical  : True
+  exit code       : 0   (expected 0)

@@ -1,0 +1,7 @@
+# E-V04-3 · mutation.log
+
+=== E-V04-3 / mutation #1（未执行） ===
+time (local)      : 2026-12-01
+状态              : 未执行 —— 本条尚无产物可破坏
+原因              : D-02 未施工；hypertable 证据依赖 W1-02 的钉版本 TimescaleDB 容器（未起）
+重开条件          : 见 UNCOVERED.md「重开条件」三段；落地后在此追加真实破坏验证记录
