@@ -372,7 +372,7 @@ session, sessionid, privatekey
 - 粒度是**月末快照**：月内进出看不到，区间边界是观测日而不是真实生效日；权重不按日重建。能做月级 PIT 票池，不能回答「某月 15 日是否已在成分内」。
 - `GET /index/{code}/constituents` 默认仍返回该 `as_of` 生效的成分（`[in_date, out_date)` 半开），并自报口径：`pit_eligible = true` 当且仅当该指数已有派生区间（存在 `out_date` 非空行）且 `as_of ∈ [history_from, today]`；同时带 `history_from`。早于 `history_from` 解析为空——不知为不知，不拿今天的成分回填历史。
 - `?history=1` 返回**全部区间行**（不按 as_of 过滤），供票池解析方按回测区间自己筛时点成分；`pit_eligible` = 是否已有派生区间。这是 S1 出口取历史票池的读法。
-- `GET /datasets/resolve` 按指数/别名解析仍报 `pit_eligible: false`（显式 `symbols` 为 `true`）：该路径尚未按区间做 coverage 判定，属已知缺口（登记在 `docs/TASKS.md`），不在本表口径里假装已可用。
+- `GET /datasets/resolve` 按指数/别名解析报 `pit_eligible` 与上面同一条判据（已有派生区间且 `as_of ∈ [history_from, today]`，显式 `symbols` 恒 `true`）：`as_of` 早于 `history_from` 或晚于今天都不算可还原 —— 前者是未知、后者是在问未来的成分。上界「today」由装配层注入的时钟给（`serving.Options.Now`，缺省 `time.Now`），`store` 不读钟。
 
 **回填实绩（2026-11-30，隔离栈 15432）**：`000300.SH` / `000905.SH` / `000852.SH` 各 **487 / 1057 / 2135** 行，覆盖 2021-01-29..2026-10-30 共 59 期；`as_of` 2021-06-30 与 2026-10-30 的解析结果与 Tushare 原始快照**逐条 symbol 相等**（diff 0），2021-06-30 进 25 / 出 25。机器判定用例：`internal/store/reference_live_pg_test.go` 的 `TestReferenceRunner_LiveIndexConstituentHistory`。
 

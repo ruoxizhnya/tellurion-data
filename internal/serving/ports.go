@@ -32,16 +32,27 @@ type UniverseRequest struct {
 	Symbols []string
 	// AsOf 是解析时点。
 	AsOf time.Time
+	// Today 是解析当日的墙钟日期（UTC），只用于给 PIT 判据封顶：as_of 晚于
+	// 今天就是在问「未来属于哪些成分」，那份知识不存在，不能报 PIT 可用。
+	//
+	// 由**装配层**（aggregator）填，`store` 不读钟 —— 与 legacy 读面「as_of
+	// 缺省值由 HTTP 层显式传入」同一口径。零值 = 未提供，此时不封顶。
+	Today time.Time
 }
 
 // UniverseResolution 是票池解析结果。
 //
-// `PITEligible` 回答的是「这个票池能不能按 as_of 原样还原」：显式 symbols 由
-// 调用方给定、解析层不引入前视，为 true；`index_constituents` 当前只存一份
-// 「指数 → 当前成分」快照（Tushare `index_weight` 月频快照，`in_date` = 快照日、
-// `out_date` 恒 NULL），按历史 as_of 解析会拿今天的成分冒充过去（幸存者偏差），
-// 因此为 false。它在 `/datasets/resolve` 响应里以 `pit_eligible` 回给调用方，
-// 让「不能用于 PIT 回测」成为可判定的字段，而不是文档里的一句话。
+// `PITEligible` 回答的是「这个票池能不能按 as_of 原样还原」：
+//   - 显式 symbols：调用方给定、解析层不引入前视，恒 true；
+//   - 指数：等于 `index_constituents` **是否已有派生区间**（存在 out_date 非空
+//     行）且 `as_of ∈ [history_from, today]`。回填前该表只有单期快照
+//     （in_date = 快照日、out_date 恒 NULL），按历史 as_of 解析等于拿今天的
+//     成分冒充过去，那时为 false；DATA-INDEX-CONSTITUENTS-HISTORY 落库后由
+//     `IndexConstituentCoverage` 自报，与 legacy 读面同一条判据。
+//
+// 即便 true，粒度也是**月末快照**：月内进出看不到。它在 `/datasets/resolve`
+// 响应里以 `pit_eligible` 回给调用方，让「不能用于 PIT 回测」成为可判定的
+// 字段，而不是文档里的一句话。
 type UniverseResolution struct {
 	Symbols     []string
 	PITEligible bool

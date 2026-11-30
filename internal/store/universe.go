@@ -42,11 +42,15 @@ var indexAliases = map[string]string{
 // OR out_date > as_of)`。拿「今天的成分」跑三年前的回测会系统性高估收益，
 // 而曲线照样漂亮——这条比较是本函数存在的理由。
 //
-// ⚠️ **PIT 可还原性**：本仓 `index_constituents` 当前只有一份 Tushare
-// `index_weight` 月频快照（`in_date` = 快照日、`out_date` 恒 NULL），不是完整的
-// 成分变更史。因此按指数解析出的票池 `PITEligible=false`：早于快照日的 as_of
-// 会解析为空（不知为不知），不把快照回填成历史区间。显式 symbols 不经过本仓
-// 推导，`PITEligible=true`。
+// ⚠️ **PIT 可还原性**：与 legacy 读面同一条判据 —— 该指数是否已有派生区间
+// （`IndexConstituentCoverage`：存在 `out_date` 非空行）且 `as_of ∈
+// [history_from, today]`。回填前 `index_constituents` 只有一份 Tushare
+// `index_weight` 月频快照（`in_date` = 快照日、`out_date` 恒 NULL），按历史
+// as_of 解析等于拿今天的成分冒充过去，那时恒报 false；DATA-INDEX-CONSTITUENTS-HISTORY
+// 落库后区间行可还原，才由本函数自报 true。显式 symbols 不经过本仓推导，
+// 恒 true。
+//
+// 上界「today」由调用方（aggregator）给：本层不读墙钟。
 func (s *Store) ResolveUniverse(ctx context.Context, req serving.UniverseRequest) (serving.UniverseResolution, error) {
 	if len(req.Symbols) > 0 {
 		return serving.UniverseResolution{Symbols: normalizeSymbols(req.Symbols), PITEligible: true}, nil
@@ -73,7 +77,35 @@ func (s *Store) ResolveUniverse(ctx context.Context, req serving.UniverseRequest
 	if err != nil {
 		return serving.UniverseResolution{}, err
 	}
-	return serving.UniverseResolution{Symbols: normalizeSymbols(symbols), PITEligible: false}, nil
+	eligible, err := s.pitEligibleAsOf(ctx, code, req.AsOf, req.Today)
+	if err != nil {
+		return serving.UniverseResolution{}, err
+	}
+	return serving.UniverseResolution{Symbols: normalizeSymbols(symbols), PITEligible: eligible}, nil
+}
+
+// pitEligibleAsOf 判断「这个指数能不能按 asOf 原样还原」。
+//
+// 判据（与 legacy 读面逐条一致）：已有派生区间（存在 out_date 非空行）且
+// `asOf ∈ [history_from, today]`。早于 history_from 是**未知**（不是空池），
+// 晚于今天是在问未来的成分 —— 两者都不报 PIT 可用。today 为零值表示调用方
+// 没给上界，此时不封顶（本层不读钟）。
+func (s *Store) pitEligibleAsOf(ctx context.Context, indexCode string, asOf, today time.Time) (bool, error) {
+	from, hasHistory, err := s.IndexConstituentCoverage(ctx, indexCode)
+	if err != nil {
+		return false, err
+	}
+	if !hasHistory {
+		return false, nil
+	}
+	day := utcDate(asOf)
+	if day.Before(utcDate(from)) {
+		return false, nil
+	}
+	if !today.IsZero() && day.After(utcDate(today)) {
+		return false, nil
+	}
+	return true, nil
 }
 
 // constituentsAsOf 取某指数在 asOf 时点的成分。

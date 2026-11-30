@@ -277,6 +277,26 @@ func TestIndexConstituentCoverageRequiresDerivedIntervals(t *testing.T) {
 
 // ─── UniverseResolver ────────────────────────────────────────
 
+// seqDB 按**调用顺序**返回不同结果：ResolveUniverse 现在先取成分、再取
+// 区间覆盖，同一 fake 不能两次回同一批行（列数都对不上）。
+type seqDB struct {
+	sqls    []string
+	args    [][]any
+	batches [][][]any
+	calls   int
+}
+
+func (f *seqDB) Query(_ context.Context, sql string, args ...any) (Rows, error) {
+	f.sqls = append(f.sqls, sql)
+	f.args = append(f.args, args)
+	idx := f.calls
+	f.calls++
+	if idx >= len(f.batches) {
+		return &fakeRows{}, nil
+	}
+	return &fakeRows{data: f.batches[idx]}, nil
+}
+
 func TestResolveUniverse_ExplicitSymbolsAreNormalised(t *testing.T) {
 	db := &fakeDB{}
 	s := newStore(t, db)
@@ -293,21 +313,85 @@ func TestResolveUniverse_ExplicitSymbolsAreNormalised(t *testing.T) {
 
 // 别名展开 + as-of 语义必须落到 SQL：这是幸存者偏差的唯一防线。
 func TestResolveUniverse_AliasExpandsWithAsOfFilter(t *testing.T) {
-	db := &fakeDB{rows: [][]any{{"600519.SH"}, {"000001.SZ"}}}
+	db := &seqDB{batches: [][][]any{
+		{{"600519.SH"}, {"000001.SZ"}},
+		{{day(2021, 1, 29), true}},
+	}}
 	s := newStore(t, db)
 
 	got, err := s.ResolveUniverse(context.Background(), serving.UniverseRequest{
-		Name: "csi300", AsOf: day(2026, 1, 15),
+		Name: "csi300", AsOf: day(2026, 1, 15), Today: day(2026, 11, 30),
 	})
 	require.NoError(t, err)
 	assert.Equal(t, []string{"000001.SZ", "600519.SH"}, got.Symbols)
-	assert.False(t, got.PITEligible,
-		"index_constituents 只有当前快照，按历史 as_of 解析不等于可还原的 PIT 票池")
-	assert.Contains(t, db.lastSQL, "market.index_constituents")
-	assert.Contains(t, db.lastSQL, "in_date <= $2")
-	assert.Contains(t, db.lastSQL, "out_date IS NULL OR out_date > $2",
+	require.Len(t, db.sqls, 2, "先取时点成分，再取区间覆盖")
+	assert.Contains(t, db.sqls[0], "market.index_constituents")
+	assert.Contains(t, db.sqls[0], "in_date <= $2")
+	assert.Contains(t, db.sqls[0], "out_date IS NULL OR out_date > $2",
 		"as-of 过滤：退市/调出的成分不能在 as_of 之后继续参与")
-	assert.Equal(t, "000300.SH", db.lastArgs[0], "csi300 必须展开成库里的 000300.SH")
+	assert.Contains(t, db.sqls[1], "bool_or(out_date IS NOT NULL)",
+		"PIT 判据必须看「是否已有派生区间」，不是查一张快照就算数")
+	assert.Equal(t, "000300.SH", db.args[0][0], "csi300 必须展开成库里的 000300.SH")
+}
+
+// 历史区间内：已有派生区间且 as_of ∈ [history_from, today] ⇒ PIT 可用。
+// 这是 DATA-INDEX-CONSTITUENTS-HISTORY 回填后 /datasets/resolve 应该给的口径。
+func TestResolveUniverse_HistoricalIndexIsPITEligible(t *testing.T) {
+	db := &seqDB{batches: [][][]any{
+		{{"600519.SH"}},
+		{{day(2021, 1, 29), true}},
+	}}
+	s := newStore(t, db)
+
+	got, err := s.ResolveUniverse(context.Background(), serving.UniverseRequest{
+		IndexCode: "000300.SH", AsOf: day(2024, 6, 28), Today: day(2026, 11, 30),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"600519.SH"}, got.Symbols)
+	assert.True(t, got.PITEligible,
+		"区间行已派生且 as_of 落在 [history_from, today] 内，必须报 PIT 可用")
+}
+
+// 区间外两边都不算可还原：早于 history_from 是「未知」（不是空池），
+// 晚于 today 是在问未来的成分 —— 那份知识不存在。
+func TestResolveUniverse_AsOfOutsideHistoryIsNotPITEligible(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		asOf time.Time
+	}{
+		{"早于 history_from", day(2020, 12, 31)},
+		{"晚于 today", day(2026, 12, 1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := &seqDB{batches: [][][]any{
+				{{"600519.SH"}},
+				{{day(2021, 1, 29), true}},
+			}}
+			s := newStore(t, db)
+
+			got, err := s.ResolveUniverse(context.Background(), serving.UniverseRequest{
+				IndexCode: "000300.SH", AsOf: tc.asOf, Today: day(2026, 11, 30),
+			})
+			require.NoError(t, err)
+			assert.False(t, got.PITEligible, "%s 不能报 PIT 可用", tc.name)
+		})
+	}
+}
+
+// 只有单期快照（没有 out_date 非空行）的指数：即便 as_of 看着「在范围内」
+// 也不能报 PIT 可用 —— 那是当月快照冒充历史。
+func TestResolveUniverse_NoDerivedIntervalsIsNotPITEligible(t *testing.T) {
+	db := &seqDB{batches: [][][]any{
+		{{"600519.SH"}},
+		{{day(2021, 1, 29), false}},
+	}}
+	s := newStore(t, db)
+
+	got, err := s.ResolveUniverse(context.Background(), serving.UniverseRequest{
+		IndexCode: "000016.SH", AsOf: day(2024, 6, 28), Today: day(2026, 11, 30),
+	})
+	require.NoError(t, err)
+	assert.False(t, got.PITEligible, "无派生区间只能报 false（单期快照 ≠ 历史区间）")
 }
 
 func TestResolveUniverse_UnknownNameFailsClosed(t *testing.T) {

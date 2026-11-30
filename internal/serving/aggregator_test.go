@@ -156,6 +156,34 @@ func baseRequest() ResolveRequest {
 
 // ─── Resolve ──────────────────────────────────────────────────
 
+// Today 是 PIT 判据的上界，由装配层注入的时钟给出 —— port 实现不读钟。
+// 时钟没注入时必须退回真实时间，而不是留一个零值悄悄放行「未来 as_of」。
+func TestResolve_UniverseGetsTodayFromInjectedClock(t *testing.T) {
+	frozen := time.Date(2026, 11, 30, 9, 41, 0, 0, time.UTC)
+	h := &harness{
+		uni:   &fakeUniverse{symbols: []string{"600000.SH"}},
+		cal:   &fakeCalendar{days: []time.Time{utcDay(2026, 10, 22), utcDay(2026, 10, 23)}},
+		ver:   &fakeVersion{version: "1d:2026-10-22+n=2"},
+		bars:  &fakeBars{bars: []market.OHLCV{dailyBar("600000.SH", utcDay(2026, 10, 22), 10)}},
+		cache: NewCache(),
+	}
+	agg, err := New(Options{
+		Bars:     h.bars,
+		Universe: h.uni,
+		Calendar: h.cal,
+		Versions: h.ver,
+		Cache:    h.cache,
+		Now:      func() time.Time { return frozen },
+	})
+	require.NoError(t, err)
+	h.agg = agg
+
+	_, err = h.agg.Resolve(context.Background(), baseRequest())
+	require.NoError(t, err)
+	require.True(t, h.uni.got.Today.Equal(utcDay(2026, 11, 30)),
+		"Today 必须来自注入的时钟并截到 UTC 日期，实为 %v", h.uni.got.Today)
+}
+
 func TestResolve_IsDeterministicAndEchoesMetadata(t *testing.T) {
 	h := newHarness(t)
 	req := baseRequest()

@@ -21,6 +21,9 @@ type Options struct {
 	Versions DataVersioner
 	// Cache 可选；为 nil 时用进程内空缓存（同 hash 强幂等）。
 	Cache *Cache
+	// Now 可选；为 nil 时用 time.Now。只用来给票池解析的 PIT 判据封顶
+	// （as_of 晚于今天不报 PIT 可用）——时钟从装配层进，port 实现不读钟。
+	Now func() time.Time
 }
 
 // Aggregator 是供给面的唯一入口：`Resolve` 物化一次数据集，`Snapshot`
@@ -32,6 +35,7 @@ type Aggregator struct {
 	calendar TradingCalendar
 	versions DataVersioner
 	cache    *Cache
+	now      func() time.Time
 }
 
 // New 构造 Aggregator。任一必填 port 为 nil ⇒ 报错（fail-closed：缺装配
@@ -53,12 +57,17 @@ func New(opts Options) (*Aggregator, error) {
 	if cache == nil {
 		cache = NewCache()
 	}
+	now := opts.Now
+	if now == nil {
+		now = time.Now
+	}
 	return &Aggregator{
 		bars:     opts.Bars,
 		universe: opts.Universe,
 		calendar: opts.Calendar,
 		versions: opts.Versions,
 		cache:    cache,
+		now:      now,
 	}, nil
 }
 
@@ -78,6 +87,9 @@ func (a *Aggregator) Resolve(ctx context.Context, req ResolveRequest) (ResolveRe
 		Symbols:   req.Symbols,
 		// AsOf 必须透传：拿今天的成分跑三年前的回测 = 幸存者偏差。
 		AsOf: req.AsOf,
+		// Today 是 PIT 判据的上界（as_of 晚于今天 ⇒ 不是可还原的时点）。
+		// 时钟由装配层注入，port 实现不读钟。
+		Today: dayUTC(a.now()),
 	})
 	if err != nil {
 		return ResolveResult{}, fmt.Errorf("serving: resolve universe: %w", err)
@@ -189,6 +201,13 @@ func sourceFrequency(target market.Frequency) market.Frequency {
 	default:
 		return market.Freq1m
 	}
+}
+
+// dayUTC 把时刻截到 UTC 日期：成分区间按日期比对，带时刻会在日切后
+// 让「今天」出现半天误差。
+func dayUTC(t time.Time) time.Time {
+	u := t.UTC()
+	return time.Date(u.Year(), u.Month(), u.Day(), 0, 0, 0, 0, time.UTC)
 }
 
 // groupBySymbol 把有序 bars 折成 map，并拒绝票池外的 symbol。

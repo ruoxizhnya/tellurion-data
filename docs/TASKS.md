@@ -13,7 +13,7 @@ verified-by: 2026-11-30 指数成分历史回填（`DATA-INDEX-CONSTITUENTS-HIST
 ## 一、未做 / 挂起 / 外部依赖
 
 > 本节 = 本轮（2026-11-11）台账重整时登记 / 承接的挂起项。此前已收口单的正文与施工记录全部在归档文件里；2026-11-12 收口的单（`DATA-GRACEFUL-SHUTDOWN`、`DATA-INGEST-RAW`、`DATA-INDEX-CONSTITUENTS`、`DATA-FUNDAMENTALS-READ-PUBLIC`（作废，不计完成）、`DATA-PAGINATION-ALIGN`、`DATA-REFDATA-JOB-WRITE`）已移入归档的「2026-11-12 收口」节。
-> 2026-11-30：`DATA-INDEX-CONSTITUENTS-HISTORY` 已收口并归档（历史指数成分区间回填 + `GET /index/{code}/constituents?history=1`；兑现 `DATA-INDEX-CONSTITUENTS` 的「重开条件（下一单）」）。已知缺口：`GET /datasets/resolve` 的指数/别名解析尚未按 coverage 判定 `pit_eligible`（仍 false），重开条件见归档条目。
+> 2026-11-30：`DATA-INDEX-CONSTITUENTS-HISTORY` 已收口并归档（历史指数成分区间回填 + `GET /index/{code}/constituents?history=1`；兑现 `DATA-INDEX-CONSTITUENTS` 的「重开条件（下一单）」）。同日补上原登记缺口：`GET /datasets/resolve` 的指数/别名解析改为与 legacy 读面同一判据（`IndexConstituentCoverage` 有派生区间且 `as_of ∈ [history_from, today]`），`pit_eligible` 不再恒 false。
 
 ### DATA-LISTING-WINDOWS · point-in-time 上市/退市窗口 [P3] ✅ 2026-11-30 事实订正收口（已实装并已有消费者）
 
