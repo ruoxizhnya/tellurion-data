@@ -43,3 +43,46 @@ exit code : 1
 ok  	tellurion-data/internal/schema	0.061s
 exit code : 0
 ```
+
+---
+
+# 附：搬迁对账守卫的破坏验证（2026-12-01，`c31bade` 之后）
+
+- 判据命令：`go test ./internal/schema -run TestMigrationTableListMatchesSchema -count=1`
+- 目标文件：`internal/schema/migration_sql_test.go`（`newTablesAllowlist` 是断言的一部分）
+
+## 改坏前 SHA256
+
+```
+14E943B6324D5E78DA491C3445084546052C2A4A5FCEF26A865E112BF64CDF17  internal/schema/migration_sql_test.go
+```
+
+## 注入的改动
+
+从 `newTablesAllowlist` 里删掉真实条目 `"market.contracts"`（模拟「新表没登记」）。
+
+## 改坏后：失败证据
+
+```
+--- FAIL: TestMigrationTableListMatchesSchema (0.00s)
+    migration_sql_test.go:58: 0001_x1d_set_schema.sql：market.contracts 既不在 0001 清单也不在 newTablesAllowlist：新增表必须显式登记，否则搬迁对账被绕过
+FAIL
+FAIL	tellurion-data/internal/schema	0.058s
+exit code : 1
+```
+
+## 还原后 SHA256（与改坏前逐字节一致）
+
+```
+14E943B6324D5E78DA491C3445084546052C2A4A5FCEF26A865E112BF64CDF17  internal/schema/migration_sql_test.go
+```
+
+两处 SHA256 完全相同 ⇒ 还原后与改坏前**逐字节一致**（byte-identical），`git status` 对该文件为空。
+
+## 还原后复跑（复绿）
+
+```
+ok  	tellurion-data/internal/schema	0.060s
+exit code : 0
+```
+
