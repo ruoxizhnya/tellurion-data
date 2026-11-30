@@ -1,6 +1,7 @@
 package serving
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -8,10 +9,13 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ruoxizhnya/tellurion-contracts/domain/market"
 	contracts "github.com/ruoxizhnya/tellurion-contracts/engine"
+
+	"tellurion-data/internal/lake"
 )
 
 // knownAdjustments 是 resolve 允许的复权口径词表。
@@ -181,6 +185,12 @@ func identityOrAbsent(meta Metadata, calendar []time.Time, sampling IdentitySamp
 //
 // `Bars` 的形状是 `map[string][]OHLCV`：窗口内缺数据的 symbol **直接缺席**，
 // 不补零值（同 `DataEngine.Snapshot` 的既有语义）。
+//
+// 形状定稿（D-06，2026-12-01）：本类型**不预置**没有产出方的字段——
+// 转正记录（`PromotionRecord`）走 `Promoter` 与账本（见下），身份
+// （`DatasetIdentity`）走 `ResolveResult.Identity`。D-08 会在这里增加快照回退
+// 的标记（`fallback` / `frozen` 与上一快照 hash），并把身份下沉进缓存条目；
+// 预置空字段会让下游把「已实现」当成既成事实，所以留给 D-08 一起加。
 type Dataset struct {
 	Hash     string                    `json:"hash"`
 	Metadata Metadata                  `json:"metadata"`
@@ -263,4 +273,236 @@ func validateCalendar(days []time.Time) error {
 		return fmt.Errorf("%w: calendar contains a zero date at index 0", ErrInvalidParameter)
 	}
 	return nil
+}
+
+// ─── 转正路径（`I-V21.P3`）────────────────────────────────────────
+//
+// 转正 = 把**研发态**的一份快照落到**生产**目标分区。三条硬口径：
+//   - 方向单向：只允许研发 → 生产；生产反写研发是显式错误（`ErrPromotionDirection`），
+//     不是「悄悄忽略」；
+//   - 有账可查：成功与失败都落 `PromotionRecord`（源 hash、目标分区、时间、操作者、结果），
+//     失败还要写明是否回滚成功；
+//   - 失败回滚：目标分区回到转正前的状态（读回内容地址为证），回滚失败同样入账并告警。
+//
+// 身份前置（D-03 的产物在这里成为门禁）：源快照没有 `dataset_snapshot_hash` ⇒
+// `ErrIdentityMissing`；没有湖侧内容地址 ⇒ `ErrIdentityIncomparable`（无法证明
+// 源与目标同内容，不许转正）。
+//
+// D-08 的扩展点：本段的 `RolledBack` / `Result` / `Error` 会被快照回退复用；
+// D-08 只管查询侧的回退与冻结，不改本段的转正方向与记账形状。
+
+// ErrPromotionDirection 表示转正方向不被允许（生产反写研发）。
+var ErrPromotionDirection = errors.New("serving: promotion direction is not allowed")
+
+// PromotionDirection 是转正的数据流向。
+type PromotionDirection string
+
+const (
+	// PromoteResearchToProduction 是唯一允许的方向：研发湖 → 生产宽表。
+	PromoteResearchToProduction PromotionDirection = "research_to_production"
+	// PromoteProductionToResearch 是被显式拒绝的方向（生产反写研发）。
+	PromoteProductionToResearch PromotionDirection = "production_to_research"
+)
+
+// PromotionResult 是一次转正的结果。
+type PromotionResult string
+
+const (
+	// PromotionSucceeded 表示转正成功：目标读回的内容地址与源一致。
+	PromotionSucceeded PromotionResult = "succeeded"
+	// PromotionFailed 表示转正失败（写失败 / 读回不一致 / 回滚失败）。
+	PromotionFailed PromotionResult = "failed"
+)
+
+// PromotionRequest 是一次转正的请求。
+type PromotionRequest struct {
+	// Source 是源快照身份（D-03），必须带 `Hash` 与湖侧内容地址。
+	Source DatasetIdentity
+	// Target 是目标分区坐标（D-01 口径）。
+	Target lake.Partition
+	// Direction 必须显式给出：空值不是「默认值」，是调用方没想清楚方向。
+	Direction PromotionDirection
+	// Operator 是发起转正的人/进程，进账。
+	Operator string
+}
+
+// PromotionRecord 是一次转正的账目。
+type PromotionRecord struct {
+	// SourceHash 是源快照的 `dataset_snapshot_hash`。
+	SourceHash string `json:"source_hash"`
+	// SourceContentHash 是源快照的湖侧内容地址（D-01 口径）。
+	SourceContentHash string `json:"source_content_hash"`
+	// TargetHash 是目标分区**读回**的内容地址；写失败时为空。
+	TargetHash string `json:"target_hash,omitempty"`
+	// PreviousHash 是转正前目标分区的内容地址（空串 = 分区此前不存在）。
+	PreviousHash string             `json:"previous_hash,omitempty"`
+	Target       lake.Partition     `json:"target"`
+	Direction    PromotionDirection `json:"direction"`
+	Operator     string             `json:"operator"`
+	StartedAt    time.Time          `json:"started_at"`
+	FinishedAt   time.Time          `json:"finished_at"`
+	Result       PromotionResult    `json:"result"`
+	// RolledBack 表示失败后目标分区已回到 `PreviousHash`。
+	RolledBack bool `json:"rolled_back"`
+	// Error 是失败原因（含回滚失败的原因），成功时为空。
+	Error string `json:"error,omitempty"`
+}
+
+// PromotionSink 是转正的目标端（生产宽表 / 湖）。
+//
+// 实现约定：`Write` 返回的是**目标侧读回**的内容地址，必须按 D-01 的湖侧口径
+// 计算（`internal/lake`）；`Restore` 把分区恢复成 `previous`（空串表示分区
+// 此前不存在 ⇒ 删掉本次写入）。本包不落盘、不碰 `internal/store` 写面。
+type PromotionSink interface {
+	// Current 返回目标分区当前内容地址（空串 = 分区不存在）。
+	Current(ctx context.Context, target lake.Partition) (string, error)
+	// Write 把源快照写到目标分区，返回读回的内容地址。
+	Write(ctx context.Context, source DatasetIdentity, target lake.Partition) (string, error)
+	// Restore 把目标分区回滚到 previous。
+	Restore(ctx context.Context, target lake.Partition, previous string) error
+}
+
+// PromotionLedger 是转正账本。成功与失败都追加，不许只记成功。
+type PromotionLedger interface {
+	Append(record PromotionRecord)
+	Records() []PromotionRecord
+}
+
+// NewMemoryPromotionLedger 返回进程内账本（仓内还没有转正表的 owner，
+// 落库版本等有表时再实现本接口）。
+func NewMemoryPromotionLedger() PromotionLedger { return &memoryPromotionLedger{} }
+
+type memoryPromotionLedger struct {
+	mu      sync.Mutex
+	records []PromotionRecord
+}
+
+func (l *memoryPromotionLedger) Append(record PromotionRecord) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.records = append(l.records, record)
+}
+
+func (l *memoryPromotionLedger) Records() []PromotionRecord {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]PromotionRecord(nil), l.records...)
+}
+
+// PromoterOptions 是 Promoter 的装配参数。
+type PromoterOptions struct {
+	// Sink 必填：没有目标端就没有转正。
+	Sink PromotionSink
+	// Ledger 可选；缺省进程内账本。
+	Ledger PromotionLedger
+	// Now 可选；缺省 time.Now（时间只进账，不进任何 hash）。
+	Now func() time.Time
+	// Alert 可选；失败与回滚失败时回调（告警口径由装配层定，本包只负责触发）。
+	Alert func(PromotionRecord)
+}
+
+// Promoter 执行「研发 → 生产」转正：判前置 → 写目标 → 读回对账 → 失败回滚 → 记账。
+type Promoter struct {
+	sink   PromotionSink
+	ledger PromotionLedger
+	now    func() time.Time
+	alert  func(PromotionRecord)
+}
+
+// NewPromoter 构造 Promoter；`Sink` 缺失即报错（fail-closed，不留到第一次转正才发现）。
+func NewPromoter(opts PromoterOptions) (*Promoter, error) {
+	if opts.Sink == nil {
+		return nil, fmt.Errorf("%w: promotion sink is nil", ErrInvalidParameter)
+	}
+	ledger := opts.Ledger
+	if ledger == nil {
+		ledger = NewMemoryPromotionLedger()
+	}
+	now := opts.Now
+	if now == nil {
+		now = time.Now
+	}
+	return &Promoter{sink: opts.Sink, ledger: ledger, now: now, alert: opts.Alert}, nil
+}
+
+// Promote 执行一次转正并返回账目（失败时账目仍返回，错误同时返回）。
+//
+// 校验顺序是刻意的：先判方向与身份，再读目标分区——方向不对或身份不成立时
+// **不碰目标端**（反向调用不得产生任何写或回滚）。
+func (p *Promoter) Promote(ctx context.Context, req PromotionRequest) (PromotionRecord, error) {
+	if req.Direction != PromoteResearchToProduction {
+		return PromotionRecord{}, fmt.Errorf("%w: %q（只允许 %q）",
+			ErrPromotionDirection, req.Direction, PromoteResearchToProduction)
+	}
+	if strings.TrimSpace(req.Operator) == "" {
+		return PromotionRecord{}, fmt.Errorf("%w: operator", ErrMissingParameter)
+	}
+	if err := req.Target.Validate(); err != nil {
+		return PromotionRecord{}, fmt.Errorf("%w: target: %v", ErrInvalidParameter, err)
+	}
+	if req.Source.Hash == "" {
+		return PromotionRecord{}, fmt.Errorf("%w: source dataset_snapshot_hash", ErrIdentityMissing)
+	}
+	if req.Source.LakeContentHash == "" {
+		return PromotionRecord{}, fmt.Errorf("%w: source lake content hash", ErrIdentityIncomparable)
+	}
+	if err := partitionWithinWindow(req.Target, req.Source.Components.WindowStart, req.Source.Components.WindowEnd); err != nil {
+		return PromotionRecord{}, err
+	}
+
+	record := PromotionRecord{
+		SourceHash:        req.Source.Hash,
+		SourceContentHash: req.Source.LakeContentHash,
+		Target:            req.Target,
+		Direction:         req.Direction,
+		Operator:          strings.TrimSpace(req.Operator),
+		StartedAt:         p.now().UTC(),
+	}
+
+	previous, err := p.sink.Current(ctx, req.Target)
+	if err != nil {
+		record.PreviousHash = previous
+		// 读不到目标分区 = 还没写，**不能回滚**：此时 `previous` 不可知，
+		// 拿它去 Restore 等于用一份猜出来的状态覆盖目标分区。
+		return p.finish(ctx, record, false, fmt.Errorf("serving: read target partition: %w", err))
+	}
+	record.PreviousHash = previous
+
+	readBack, err := p.sink.Write(ctx, req.Source, req.Target)
+	if err != nil {
+		return p.finish(ctx, record, true, fmt.Errorf("serving: write target partition: %w", err))
+	}
+	record.TargetHash = readBack
+	if readBack != req.Source.LakeContentHash {
+		return p.finish(ctx, record, true, fmt.Errorf("%w: 目标读回 %s ≠ 源 %s",
+			ErrIdentityMismatch, readBack, req.Source.LakeContentHash))
+	}
+
+	record.Result = PromotionSucceeded
+	record.FinishedAt = p.now().UTC()
+	p.ledger.Append(record)
+	return record, nil
+}
+
+// finish 收尾一条失败账目：按需回滚目标分区、记账、告警。
+//
+// `rollback` 为 false 只用于「还没写就失败」的路径（例如读目标分区失败）：
+// 那时 `PreviousHash` 不可知，回滚只会把目标分区清成猜出来的状态。
+func (p *Promoter) finish(ctx context.Context, record PromotionRecord, rollback bool, cause error) (PromotionRecord, error) {
+	record.Result = PromotionFailed
+	record.Error = cause.Error()
+	if rollback {
+		if err := p.sink.Restore(ctx, record.Target, record.PreviousHash); err != nil {
+			// 回滚失败比转正失败更严重：账上必须同时留两条原因，不许只留一条。
+			record.Error += "; rollback failed: " + err.Error()
+		} else {
+			record.RolledBack = true
+		}
+	}
+	record.FinishedAt = p.now().UTC()
+	p.ledger.Append(record)
+	if p.alert != nil {
+		p.alert(record)
+	}
+	return record, cause
 }

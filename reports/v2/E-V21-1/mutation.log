@@ -27,3 +27,25 @@ exit code : 1
 - SHA256（还原后）: 847F0159F66B43C737F2347DD0D4CCC78ADB8C236B273A91674180C439675B0A
 - 与改动前**逐字节一致**（同一 SHA256）。
 - `go test ./internal/serving -run TestIdentity -count=1` → `ok tellurion-data/internal/serving`，exit code : 0
+
+## 第 2 轮（D-06 追加）：放行「生产反写研发」
+
+对象：`internal/serving/dataset.go`（`Promote` 的方向守卫）
+改坏内容：`if req.Direction != PromoteResearchToProduction` 改成 `==`（反向方向被放行）。
+
+- SHA256（改动前）: 747138A5EAC2ED39A5AC04D7A2B9BD74DCC265DEF24CD7A2A42B5FCBB656D8F7
+- SHA256（改坏后）: 46B3039E36356D183CA173E3D0D2AA02CF4394C3AE41EE4F2EB53BD6B2FFCBDC
+
+```text
+go test ./internal/serving -run TestBidirectionalExportIdentity -count=1
+--- FAIL: TestBidirectionalExportIdentity (0.00s)
+    Error: Expected error with "serving: promotion direction is not allowed" in chain but got nil.
+FAIL	tellurion-data/internal/serving
+exit code : 1
+```
+
+还原后：
+
+- SHA256（还原后）: 747138A5EAC2ED39A5AC04D7A2B9BD74DCC265DEF24CD7A2A42B5FCBB656D8F7
+- 与改动前**逐字节一致**。
+- `go test ./internal/serving -run TestBidirectionalExportIdentity -count=1` → `ok`，exit code : 0

@@ -1,0 +1,53 @@
+# E-V21-3 破坏验证日志（D-06 · `TestPromotionPath`）
+
+对象：`internal/serving/dataset.go`（转正段）
+还原手段：改动前 `Copy-Item` 备份到临时目录，验证后整文件覆盖回来（逐字节还原，非手工回改）。
+
+## 第 1 轮：目标读回比较方向反转
+
+改坏内容：`Promote` 里把 `if readBack != req.Source.LakeContentHash` 改成 `==`
+（读回与源不一致时反而当成成功）。
+
+- SHA256（改动前）: 747138A5EAC2ED39A5AC04D7A2B9BD74DCC265DEF24CD7A2A42B5FCBB656D8F7
+- SHA256（改坏后）: 84B8ACD5358D34350B0764CFB3AE59BCA56915C81AB67EFC94E5B67B5B3F3DFD
+
+```text
+go test ./internal/serving -run TestPromotionPath -count=1
+--- FAIL: TestPromotionPath/转正成功：账目含源_hash_与目标分区，源与目标读回同_hash (0.00s)
+    Error: Received unexpected error:
+      serving: dataset identity differs between states: 目标读回 a07015fa...4315b0 ≠ 源 a07015fa...4315b0
+--- FAIL: TestPromotionPath/目标读回与源不一致：阻断并回滚 (0.00s)
+    Error: Expected error with "serving: dataset identity differs between states" in chain but got nil.
+FAIL	tellurion-data/internal/serving
+exit code : 1
+```
+
+还原后：
+
+- SHA256（还原后）: 747138A5EAC2ED39A5AC04D7A2B9BD74DCC265DEF24CD7A2A42B5FCBB656D8F7
+- 与改动前**逐字节一致**。
+- `go test ./internal/serving -run TestPromotionPath -count=1` → `ok`，exit code : 0
+
+## 第 2 轮：回滚分支短路
+
+改坏内容：`finish` 里把 `if rollback {` 改成 `if false && rollback {`（失败后不回滚目标分区）。
+
+- SHA256（改动前）: 747138A5EAC2ED39A5AC04D7A2B9BD74DCC265DEF24CD7A2A42B5FCBB656D8F7
+- SHA256（改坏后）: 7ABF35D04EE0D645686AE9E249312156B47B2A3CA28730636D0EB2A7DAA2BA1A
+
+```text
+go test ./internal/serving -run TestPromotionPath -count=1
+--- FAIL: TestPromotionPath/目标写失败：回滚到转正前并告警 (0.00s)
+--- FAIL: TestPromotionPath/目标读回与源不一致：阻断并回滚 (0.00s)
+    Error: Should be true            （RolledBack 未被置位）
+--- FAIL: TestPromotionPath/回滚也失败：账目同时留两条原因且不谎称已回滚 (0.00s)
+    Error: "serving: write target partition: context deadline exceeded" does not contain "rollback failed"
+FAIL	tellurion-data/internal/serving
+exit code : 1
+```
+
+还原后：
+
+- SHA256（还原后）: 747138A5EAC2ED39A5AC04D7A2B9BD74DCC265DEF24CD7A2A42B5FCBB656D8F7
+- 与改动前**逐字节一致**。
+- `go test ./internal/serving -run TestPromotionPath -count=1` → `ok`，exit code : 0

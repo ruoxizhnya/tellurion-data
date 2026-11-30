@@ -1,20 +1,27 @@
 # D-03 · 数据集统一身份与两态同 hash
 
-- 会话/任务：D-03 `DATA-V2-W1-DATASET-IDENTITY`（`I-V04.P4`）＋ `I-V21.P1`
+- 会话/任务：D-03 `DATA-V2-W1-DATASET-IDENTITY`（`I-V04.P4`）＋ `I-V21.P1`；
+  D-06 `DATA-V2-W1-PROMOTION-PATH`（`I-V21.P3`，同一会话续做）
 - 登记日：2026-12-01
-- 代码：`internal/serving/{version.go,dataset.go,dataset_identity_test.go}`；文档：`docs/api-schema.md` §1/§3 各补一句
+- 代码：`internal/serving/{version.go,dataset.go,dataset_identity_test.go,promotion_test.go}`；文档：`docs/api-schema.md` §1/§3 各补一句
 
 ## [T] 存量证据目录
 
 - `E-V04-4` — 两态同 hash 对照表与判据实跑（`report.md`）+ 两轮破坏验证（`mutation.log`：hash 派生忽略日历、
   内容地址比较方向反转，逐字节还原前后 SHA256 均为 `847F0159…675B0A`）
-- `E-V21-1` — 统一身份输出与 `evidence.CanonicalHash` 载荷对拍（`report.md`）+ 一轮破坏验证
-  （`mutation.log`：抽掉 `calendar_hash` 完备性分支）
+- `E-V21-1` — 统一身份输出与 `evidence.CanonicalHash` 载荷对拍（`report.md`）；
+  `I-V21.P2` 身份侧双向腿（`bidirectional.md`：导出→导入同 hash、反向方向拒绝、不一致阻断）；
+  `mutation.log` 两轮（完备性分支抽掉 / 方向守卫反转）
+- `E-V21-3` — 转正有账可查 + 失败回滚（`report.md`，D-06）+ 两轮破坏验证（`mutation.log`：
+  读回比较反转、回滚分支短路，逐字节还原前后 SHA256 均为 `747138A5…56D8F7`）
 
 ## 口径与遗留（便于后续会话）
 
 - 两态可比的 hash 只来自 D-01 的 `lake.Manifest.ContentHash`；`Dataset.Digest` 不冒充湖侧口径。
-- `E-V21-1` 的 `I-V21.P2`（双向导出）腿归 D-04：D-04 请把 `bidirectional.md` **补进本目录**并在本文件追加说明，
-  不要新建同 E-ID 的登记（R-F 会红）。
+- `E-V21-1` 的 Parquet 双向导出腿归 D-04：D-04 请把 `roundtrip.csv` 放 `E-V04-1/`、把 Parquet 约定补进
+  `E-V21-1/bidirectional.md`，**不要**新建同 E-ID 的登记（R-F 会红）。
+- `E-V21-3` 的 `I-V21.P5` 快照回退腿归 D-08：请把 `fallback.md` 补进 `E-V21-3/`、在本文件追加说明，
+  同样不要新建登记文件。
 - 宽表腿（真 TimescaleDB）归 D-22 / W1-02。
-- `DatasetIdentity` 下沉到 `Dataset` / 缓存条目归 D-08；转正记录归 D-06。
+- `DatasetIdentity` 下沉到 `Dataset` / 缓存条目、`Dataset` 的 `fallback`/`frozen` 字段归 D-08；
+  转正的目标端实现（湖 / 宽表 `PromotionSink`）与账本落库归 D-04 及后续有表 owner 的单。
