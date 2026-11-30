@@ -188,9 +188,9 @@ func identityOrAbsent(meta Metadata, calendar []time.Time, sampling IdentitySamp
 //
 // 形状定稿（D-06，2026-12-01）：本类型**不预置**没有产出方的字段——
 // 转正记录（`PromotionRecord`）走 `Promoter` 与账本（见下），身份
-// （`DatasetIdentity`）走 `ResolveResult.Identity`。D-08 会在这里增加快照回退
-// 的标记（`fallback` / `frozen` 与上一快照 hash），并把身份下沉进缓存条目；
-// 预置空字段会让下游把「已实现」当成既成事实，所以留给 D-08 一起加。
+// （`DatasetIdentity`）走 `ResolveResult.Identity`。D-08 补上快照回退的
+// 两个标记（`Fallback` / `FallbackFrom`）；「冻结」不设字段——它是
+// `ErrSnapshotFrozen` 这条错误，不是一种数据集状态，返回的是零值 Dataset。
 type Dataset struct {
 	Hash     string                    `json:"hash"`
 	Metadata Metadata                  `json:"metadata"`
@@ -198,6 +198,11 @@ type Dataset struct {
 	// Digest 是 Bars 的确定性序列化指纹（sha256 hex），用于「同 hash 两次
 	// 拉取字节一致」的自证与缓存内容校验。
 	Digest string `json:"digest"`
+	// Fallback 表示本次返回的是**上一快照**：请求的 hash 自证失败，服务了同口径
+	// 的上一份可用快照（`I-V21.P5`）。下游据此标注「降级快照」，不许当成原快照。
+	Fallback bool `json:"fallback"`
+	// FallbackFrom 是被回退掉的请求 hash（正常取回时为空）。
+	FallbackFrom string `json:"fallback_from,omitempty"`
 }
 
 // encodeBars 产出确定性字节（map 键序由 encoding/json 保证升序）与指纹。

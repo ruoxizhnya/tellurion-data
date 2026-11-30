@@ -51,3 +51,26 @@ exit code : 1
 - SHA256（还原后）: 747138A5EAC2ED39A5AC04D7A2B9BD74DCC265DEF24CD7A2A42B5FCBB656D8F7
 - 与改动前**逐字节一致**。
 - `go test ./internal/serving -run TestPromotionPath -count=1` → `ok`，exit code : 0
+
+## 第 3 轮（D-08 追加）：口径键去掉 `adjustment_basis`（允许跨口径回退）
+
+改坏内容：`snapshotLineageKey` 的 `strings.Join` 列表删掉 `m.AdjustmentBasis` 一项
+（`qfq` 与 `hfq` 落进同一个上一快照索引，坏掉的 hfq 快照会被 qfq 顶替）。
+
+- SHA256（改动前）: E669E0E4ACCCF34ADAD567B9951ED187C7F6E9CB2F20B723D213EC8096FEB661
+- SHA256（改坏后）: 0655C7417A536227E9A981CDB629604CC1F99CC85DF96D585A6A54411BC1C79F
+
+```text
+go test ./internal/serving -run TestSnapshotFallback -count=1
+--- FAIL: TestSnapshotFallback/跨_adjustment_basis_不回退（反例） (0.00s)
+    Error: Expected error with "serving: dataset snapshots are frozen" in chain but got nil.
+    Messages: 口径不同不是「上一版」，拿 qfq 顶替 hfq 等于换口径
+FAIL	tellurion-data/internal/serving
+exit code : 1
+```
+
+还原后：
+
+- SHA256（还原后）: E669E0E4ACCCF34ADAD567B9951ED187C7F6E9CB2F20B723D213EC8096FEB661
+- 与改动前**逐字节一致**。
+- `go test ./internal/serving -run TestSnapshotFallback -count=1` → `ok`，exit code : 0

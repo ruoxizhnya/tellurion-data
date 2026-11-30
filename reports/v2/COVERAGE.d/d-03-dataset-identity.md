@@ -13,8 +13,10 @@
   `I-V21.P2` 双向腿（`bidirectional.md`：§1 身份侧导出→导入同 hash、反向方向拒绝、不一致阻断；
   §5 = D-04 的 Parquet 腿：导出→导入同 hash、`export_id` 进格式、反向零写入、manifest 篡改阻断）；
   `mutation.log` 三轮（完备性分支抽掉 / 方向守卫反转 / 导入 hash 比较取反）
-- `E-V21-3` — 转正有账可查 + 失败回滚（`report.md`，D-06）+ 两轮破坏验证（`mutation.log`：
-  读回比较反转、回滚分支短路，逐字节还原前后 SHA256 均为 `747138A5…56D8F7`）
+- `E-V21-3` — 转正有账可查 + 失败回滚（`report.md`，D-06）+ 三轮破坏验证（`mutation.log`：
+  读回比较反转、回滚分支短路、口径键去掉 `adjustment_basis`，逐字节还原前后 SHA256 每轮一致）；
+  `I-V21.P5` 快照回退腿随 D-08 落地（`fallback.md`：上一快照回退 + `Fallback` 标记、冻结返回零值
+  `Dataset` 且错误含请求 hash 与候选、跨 `adjustment_basis` 反例不回退、最近 N 个索引上限）
 
 ## 口径与遗留（便于后续会话）
 
@@ -22,8 +24,8 @@
 - `E-V21-1` 的 Parquet 双向导出腿已随 D-04 落地（2026-12-01）：`roundtrip.csv` 在 `E-V04-1/`，
   Parquet 约定补进 `E-V21-1/bidirectional.md` §5，未新建同 E-ID 的登记（R-F 保持绿）；
   Parquet 行唯一支持 `1d`（湖行只有 `trade_date`），盘中频率显式拒绝而不是静默丢时刻。
-- `E-V21-3` 的 `I-V21.P5` 快照回退腿归 D-08：请把 `fallback.md` 补进 `E-V21-3/`、在本文件追加说明，
-  同样不要新建登记文件。
+- `E-V21-3` 的 `I-V21.P5` 快照回退腿已随 D-08 落地（2026-12-01）：`fallback.md` 补进 `E-V21-3/`，
+  未新建登记文件；冻结是 `ErrSnapshotFrozen` 这条错误（零值 `Dataset`），不设 `frozen` 字段。
 - 宽表腿（真 TimescaleDB）归 D-22 / W1-02。
-- `DatasetIdentity` 下沉到 `Dataset` / 缓存条目、`Dataset` 的 `fallback`/`frozen` 字段归 D-08；
-  转正的目标端实现（湖 / 宽表 `PromotionSink`）与账本落库归 D-04 及后续有表 owner 的单。
+- 转正的目标端实现（湖 / 宽表 `PromotionSink`）与账本落库归后续有表 owner 的单；
+  `ErrSnapshotFrozen` 的 HTTP 状态码 / 错误码登记归 `internal/httpapi` 的单（当前落 500 + 错误体）。
