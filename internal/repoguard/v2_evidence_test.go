@@ -31,6 +31,15 @@ package repoguard
 //	     而不是静默合并成一条看起来正常的登记）；
 //	R-G  COVERAGE.d 里出现不在设计 §3 验收矩阵里的 E-ID ⇒ 红（挡自造编号与拼错）。
 //
+// 施工纪律（2026-12-01 追加）：门禁的破坏验证一律在**独立 worktree 或临时副本**里做，
+// 不要在共享工作树里「改坏 → 跑 → 还原」—— 并发会话会在这个窗口里看到假红，进而误判
+// 是别人的改动把门禁弄破了。骨架：
+//
+//	git worktree add ../wt-gate HEAD && cd ../wt-gate && <改坏> && go test ./internal/repoguard \
+//	  && cd - && git worktree remove ../wt-gate --force
+//
+// 参数（需要 `runtime.Caller(0)` 定位仓根）在 worktree 里同样成立，无需额外适配。
+//
 // 两条口径差异，写在这里免得后人误改：
 //  1. 「存在」以 **git 索引**（`git ls-files`）为准，不看工作区草稿。原因是并发会话会在
 //     工作区留下未提交的 reports/v2 草稿。若按目录扫，别人的在途产物会被当成入库证据，
