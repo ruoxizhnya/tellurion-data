@@ -5,28 +5,37 @@ package repoguard
 // 存在的理由：`go test ./internal/repoguard -run TestV2Evidence -v` 在**用例不存在**时
 // 也会 exit 0 —— 那是空跑变绿，会让所有 `[R]` 类验收（D-07/D-09/D-11/D-13/D-19/D-20/
 // D-21/D-22 的报告腿、R-01 的报告腿）在没有证据时也声称通过。本用例把「没有证据」
-// 变成「测试失败」，规则五条：
+// 变成「测试失败」。
 //
-//	R-A  reports/v2/COVERAGE.md 必须存在，否则红；
-//	R-B  COVERAGE 登记的每个 E-ID 必须有目录，且至少一个 *.md / *.csv / metrics.json
+// 登记入口（2026-12-01 改版，治共享文件被并行会话反复卷进别人提交的病）：
+//   - `reports/v2/COVERAGE.md` 只是索引，**不承载任何登记**；
+//   - 每条登记写在 `reports/v2/COVERAGE.d/<会话名>.md` 里，一个会话一个文件，
+//     并行施工时各写各的文件，谁也不动谁；
+//   - 门禁把所有 `COVERAGE.d/*.md` 汇总起来判，所以「拆开写」不影响判定强度。
+//
+// 规则（R-A..R-G）：
+//
+//	R-A  COVERAGE.md 必须存在且指向 COVERAGE.d/，且自身不写登记条目；COVERAGE.d/ 至少一个 *.md。
+//	R-B  `[R]/[Q]` 登记的每个 E-ID 必须有目录，且至少一个 *.md / *.csv / metrics.json
 //	     （文件内出现该 E-ID 字样）与非空 mutation.log，否则红；
-//	R-C  声明 none 时必须在同文件写明「理由」，且不得同时登记 `[R]/[Q]` 条目；
+//	R-C  声明 none 时必须在同一文件写明「理由」，且全仓不得同时有 `[R]/[Q]` 条目；
 //	     本仓任何入库的 E-* 目录都必须显式登记（`[T]` 存量也要逐条列），未登记即 R-D 红；
 //	R-D  存在 E-* 目录却没登记 ⇒ 恒红（空目录在 R-B 已先红）；
 //	R-E  mutation.log 必须同时含四要素 —— 改坏后的失败证据（非零 exit + FAIL/failing）、
 //	     还原前后的两处 SHA256、逐字节一致的声明、复绿的退出码（exit 0），缺任一即红。
 //	     理由：「只写一句声称通过」的破坏验证等于没有验证。确实未开工的条目走另一条出口 ——
 //	     log 里写明「未执行」且同目录有合格 UNCOVERED.md（原因 + 重开条件），否则照旧红。
+//	R-F  同一个 E-ID 出现在两个 COVERAGE.d 文件里 ⇒ 红（并行会话各自「认领」同一条时立刻爆炸，
+//	     而不是静默合并成一条看起来正常的登记）；
+//	R-G  COVERAGE.d 里出现不在设计 §3 验收矩阵里的 E-ID ⇒ 红（挡自造编号与拼错）。
 //
 // 两条口径差异，写在这里免得后人误改：
 //  1. 「存在」以 **git 索引**（`git ls-files`）为准，不看工作区草稿。原因是并发会话会在
-//     工作区留下未提交的 reports/v2 草稿（core W0 期即如此：6 个 E-* 目录未入库，
-//     `*.log` 还被 .gitignore 排除）。若按目录扫，别人的在途产物会被当成入库证据，
+//     工作区留下未提交的 reports/v2 草稿。若按目录扫，别人的在途产物会被当成入库证据，
 //     既会假红（未登记就报），也会假绿（草稿缺产物算通过）。git 不可用时退化为扫目录，
 //     宁严勿松。
-//  2. `[T]` 类（纯单测证据）只校验目录存在 + 非空 mutation.log：它们的产物是
-//     `go test -run` 自身，强行要求报告文件只会逼人写假报告。`[T]` 必须显式列在
-//     COVERAGE 里，不接受「扫到就当登记」。
+//  2. `[T]` 类（纯单测证据）不要求报告产物：它们的产物是 `go test -run` 自身，强行要求
+//     报告文件只会逼人写假报告；但 mutation.log 的四要素（R-E）一样要满足。
 
 import (
 	"os"
@@ -39,11 +48,20 @@ import (
 	"testing"
 )
 
-// v2EvidenceRoot 是证据目录在仓内的相对路径。
-const v2EvidenceRoot = "reports/v2"
+const (
+	// v2EvidenceRoot 是证据目录在仓内的相对路径。
+	v2EvidenceRoot = "reports/v2"
+	// v2CoverageIndex 是索引文件（只做说明，不承载登记）。
+	v2CoverageIndex = "COVERAGE.md"
+	// v2CoverageDir 是每会话登记文件的目录。
+	v2CoverageDir = "COVERAGE.d"
+)
 
 // v2EIDPattern 匹配证据编号（如 E-V05-1）。
 var v2EIDPattern = regexp.MustCompile(`E-[A-Z][0-9]+-[0-9]+`)
+
+// v2IndexEntryPattern 命中「索引文件里写登记条目」的形态（`- E-V05-1 …`）。
+var v2IndexEntryPattern = regexp.MustCompile("(?m)^\\s*[-*]\\s*`?E-[A-Z][0-9]+-[0-9]+")
 
 // R-E 的四个要素各自的识别式（按语义认，不绑定某一种排版：
 // core 的 W0 日志写 `→ exit 1` 或 `退出码：0`，data 的日志写 `exit code : 1`，三者都算）。
@@ -57,27 +75,48 @@ var (
 	v2IdenticalPattern  = regexp.MustCompile(`(?i)byte-identical|逐字节|一字不差|identical`)
 )
 
-// v2Register 是 COVERAGE.md 的解析结果。
-type v2Register struct {
-	products     []string // `[R]/[Q]` 登记项：必须有报告产物 + mutation.log
-	tests        []string // `[T]` 存量：只要求目录 + 非空 mutation.log
-	noneDeclared bool
-	reason       []string
+// v2DesignEIDs 是设计 §3 验收矩阵登记的全部 E-ID（154 条）。
+// 来源：tellurion-docs/docs/design/v2-0-implementation-design.md §3「验收矩阵」（2026-12-01 抽取）。
+// 设计新增/删除 E-ID 时三仓同步改这一行：门禁用它挡「自造编号」与拼错（R-G）。
+const v2DesignEIDs = `E-V01-1 E-V01-2 E-V01-3 E-V02-1 E-V02-2 E-V02-3 E-V03-1 E-V03-2 E-V03-3
+E-V04-1 E-V04-2 E-V04-3 E-V04-4 E-V05-1 E-V05-2 E-V05-3 E-V06-1 E-V06-2 E-V06-3
+E-V07-1 E-V07-2 E-V07-3 E-V08-1 E-V08-2 E-V08-3 E-V09-1 E-V09-2 E-V09-3 E-V09-4
+E-V10-1 E-V10-2 E-V10-3 E-V11-1 E-V11-2 E-V11-3 E-V11-4 E-V12-1 E-V12-2 E-V12-3
+E-V12-4 E-V12-5 E-V13-1 E-V13-2 E-V13-3 E-V13-4 E-V14-1 E-V14-2 E-V14-3 E-V15-1
+E-V15-2 E-V15-3 E-V16-1 E-V16-2 E-V16-3 E-V17-1 E-V17-2 E-V17-3 E-V18-1 E-V18-2
+E-V18-3 E-V19-1 E-V19-2 E-V19-3 E-V19-4 E-V20-1 E-V20-2 E-V20-3 E-V21-1 E-V21-2
+E-V21-3 E-V22-1 E-V22-2 E-V22-3 E-V22-4 E-V22-5 E-V23-1 E-V23-2 E-V23-3 E-V24-1
+E-V24-2 E-V24-3 E-V24-4 E-V25-1 E-V25-2 E-V25-3 E-V26-1 E-V26-2 E-V26-3 E-V27-1
+E-V27-2 E-V27-3 E-V28-1 E-V28-2 E-V28-3 E-V29-1 E-V29-2 E-V29-3 E-V30-1 E-V30-2
+E-V30-3 E-V31-1 E-V31-2 E-V31-3 E-V31-4 E-V32-1 E-V32-2 E-V32-3 E-V32-4 E-V33-1
+E-V33-2 E-V33-3 E-V33-4 E-V33-5 E-V34-1 E-V34-2 E-V34-3 E-V35-1 E-V35-2 E-V35-3
+E-V36-1 E-V36-2 E-V36-3 E-V36-4 E-V37-1 E-V37-2 E-V37-3 E-V38-1 E-V38-2 E-V38-3
+E-V39-1 E-V39-2 E-V39-3 E-V39-4 E-V39-5 E-V40-1 E-V40-2 E-V40-3 E-V40-4 E-V41-1
+E-V41-2 E-V41-3 E-V42-1 E-V42-2 E-V42-3 E-V42-4 E-V42-5 E-V43-1 E-V43-2 E-V43-3
+E-V44-1 E-V44-2 E-V44-3 E-V44-4 E-V44-5`
+
+// v2Merged 是全部 COVERAGE.d 文件汇总后的登记表。
+type v2Merged struct {
+	products []string          // `[R]/[Q]` 登记项
+	tests    []string          // `[T]` 存量
+	source   map[string]string // E-ID -> 登记所在的文件名（报重复时用）
+	none     []v2NoneDecl      // 声明 none 的文件与理由
 }
 
-// v2CoverageSections 是 COVERAGE.md 认识的三种小节标题关键字。
-const (
-	v2SecProduct = "product"
-	v2SecTest    = "test"
-)
+// v2NoneDecl 是一条 none 声明。
+type v2NoneDecl struct {
+	file   string
+	reason string
+}
 
 func TestV2Evidence(t *testing.T) {
 	root := v2RepoRoot(t)
-	reg := v2ReadCoverage(t, root)       // R-A
-	v2CheckProducts(t, root, reg)        // R-B + 未覆盖留证
-	v2CheckTestEvidence(t, root, reg)    // `[T]` 类
-	v2CheckNoneDeclaration(t, root, reg) // R-C
-	v2CheckOrphanDirs(t, root, reg)      // R-D
+	files := v2LoadCoverage(t, root)  // R-A
+	reg := v2MergeCoverage(t, files)  // 解析 + R-F 跨文件重复 + R-G 白名单
+	v2CheckProducts(t, root, reg)     // R-B（含 R-E）
+	v2CheckTestEvidence(t, root, reg) // `[T]`（含 R-E）
+	v2CheckNoneDeclaration(t, reg)    // R-C
+	v2CheckOrphanDirs(t, root, reg)   // R-D
 }
 
 // v2RepoRoot 返回仓根：本文件在 <root>/internal/repoguard/ 下。
@@ -94,55 +133,138 @@ func v2RepoRoot(t *testing.T) string {
 	return root
 }
 
-// v2ReadCoverage 落实 R-A，并把 COVERAGE.md 解析成登记表。
-func v2ReadCoverage(t *testing.T, root string) v2Register {
+// v2LoadCoverage 落实 R-A：索引文件必须是索引，登记文件必须存在。
+func v2LoadCoverage(t *testing.T, root string) []v2CoverageFile {
 	t.Helper()
-	path := filepath.Join(root, v2EvidenceRoot, "COVERAGE.md")
-	b, err := os.ReadFile(path)
+	indexPath := filepath.Join(root, v2EvidenceRoot, v2CoverageIndex)
+	index, err := os.ReadFile(indexPath)
 	if err != nil {
-		t.Fatalf("R-A 失败：%s 不存在或不可读（%v）—— 每个仓都必须在 reports/v2/COVERAGE.md 登记本仓承担的 E-ID（无产物也要声明 none + 理由）", filepath.Join(v2EvidenceRoot, "COVERAGE.md"), err)
+		t.Fatalf("R-A 失败：%s 不存在或不可读（%v）—— 每个仓都要有这份索引，指向 reports/v2/%s/", v2CoverageIndex, v2CoverageDir, err)
 	}
-	reg := v2ParseCoverage(string(b))
+	if !strings.Contains(string(index), v2CoverageDir) {
+		t.Errorf("R-A 失败：%s 没有指向 %s/ —— 索引要说明登记写在哪里", v2CoverageIndex, v2CoverageDir)
+	}
+	if loc := v2IndexEntryPattern.FindString(string(index)); loc != "" {
+		t.Errorf("R-A 失败：%s 里出现了登记条目 %q —— 共享文件正是被并行会话反复卷进别人提交的病根，登记必须写进 %s/<会话名>.md", v2CoverageIndex, loc, v2CoverageDir)
+	}
+
+	dir := filepath.Join(root, v2EvidenceRoot, v2CoverageDir)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("R-A 失败：%s/ 不存在或不可读（%v）—— 每个会话的登记写在这里", v2CoverageDir, err)
+	}
+	var files []v2CoverageFile
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(strings.ToLower(e.Name()), ".md") {
+			continue
+		}
+		path := filepath.Join(dir, e.Name())
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("读登记文件 %s 失败: %v", path, err)
+		}
+		files = append(files, v2CoverageFile{name: e.Name(), text: string(b)})
+	}
+	if len(files) == 0 {
+		t.Fatalf("R-A 失败：%s/ 里没有任何 *.md 登记文件 —— 未登记等于没有证据", v2CoverageDir)
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].name < files[j].name })
+	return files
+}
+
+// v2CoverageFile 是一个会话的登记文件。
+type v2CoverageFile struct {
+	name string
+	text string
+}
+
+// v2MergeCoverage 汇总全部登记文件，并落实 R-F（跨文件重复）与 R-G（§3 矩阵白名单）。
+func v2MergeCoverage(t *testing.T, files []v2CoverageFile) v2Merged {
+	t.Helper()
+	reg := v2Merged{source: map[string]string{}}
+	design := v2DesignEIDSet()
+
+	for _, f := range files {
+		products, tests, none, reason := v2ParseCoverage(f.text)
+		if none {
+			reg.none = append(reg.none, v2NoneDecl{file: f.name, reason: reason})
+		}
+		for _, id := range products {
+			reg.products = append(reg.products, id)
+			v2RecordSource(t, &reg, id, f.name)
+		}
+		for _, id := range tests {
+			reg.tests = append(reg.tests, id)
+			v2RecordSource(t, &reg, id, f.name)
+		}
+	}
+
+	for _, id := range v2UniqueSorted(append(append([]string{}, reg.products...), reg.tests...)) {
+		if !design[id] {
+			t.Errorf("R-G 失败：%s 登记了 %s，但设计 §3 验收矩阵里没有这个编号（自造或拼错；矩阵见 tellurion-docs/docs/design/v2-0-implementation-design.md §3）", reg.source[id], id)
+		}
+	}
+
 	reg.products = v2UniqueSorted(reg.products)
 	reg.tests = v2UniqueSorted(reg.tests)
 	return reg
 }
 
-// v2ParseCoverage 解析 COVERAGE.md 的小节与条目。
-func v2ParseCoverage(text string) v2Register {
-	var reg v2Register
+// v2RecordSource 记录 E-ID 的来源文件，第二次出现即 R-F 报红。
+func v2RecordSource(t *testing.T, reg *v2Merged, id, file string) {
+	t.Helper()
+	if first, ok := reg.source[id]; ok {
+		if first == file {
+			t.Errorf("R-F 失败：%s 在同一个文件 %s 里登记了两次 —— 一条 E-ID 只允许一条登记", id, file)
+			return
+		}
+		t.Errorf("R-F 失败：%s 同时出现在 %s 与 %s（跨文件重复）—— 并行会话各自认领同一条时会静默合并成一条看起来正常的登记，必须由人裁决归属后删掉一份", id, first, file)
+		return
+	}
+	reg.source[id] = file
+}
+
+// v2ParseCoverage 解析一个登记文件的小节与条目。
+func v2ParseCoverage(text string) (products, tests []string, none bool, reason string) {
 	section := ""
+	var reasonLines []string
 	for _, raw := range strings.Split(text, "\n") {
 		line := strings.TrimSpace(raw)
 		if strings.HasPrefix(line, "#") {
 			section = v2SectionOf(line)
 			continue
 		}
-		if line == "" || section == "" {
+		if line == "" {
 			continue
 		}
 		switch section {
 		case v2SecProduct:
-			if !reg.noneDeclared && strings.EqualFold(line, "none") {
-				reg.noneDeclared = true
+			if !none && strings.EqualFold(line, "none") {
+				none = true
 				continue
 			}
 			// `none` 之后的一切文字都是理由（理由里会点名 E-ID，不能再当登记项）。
-			if reg.noneDeclared {
-				reg.reason = append(reg.reason, line)
+			if none {
+				reasonLines = append(reasonLines, line)
 				continue
 			}
 			if id := v2EIDPattern.FindString(line); id != "" {
-				reg.products = append(reg.products, id)
+				products = append(products, id)
 			}
 		case v2SecTest:
 			if id := v2EIDPattern.FindString(line); id != "" {
-				reg.tests = append(reg.tests, id)
+				tests = append(tests, id)
 			}
 		}
 	}
-	return reg
+	return products, tests, none, strings.TrimSpace(strings.Join(reasonLines, "\n"))
 }
+
+// v2CoverageSections 是登记文件认识的两种小节标题关键字。
+const (
+	v2SecProduct = "product"
+	v2SecTest    = "test"
+)
 
 // v2SectionOf 把小节标题映射成登记类别；不认识的标题返回空串（其下条目被忽略）。
 func v2SectionOf(heading string) string {
@@ -155,8 +277,17 @@ func v2SectionOf(heading string) string {
 	return ""
 }
 
-// v2CheckProducts 落实 R-B：登记的 `[R]/[Q]` 必须有产物 + 非空 mutation.log。
-func v2CheckProducts(t *testing.T, root string, reg v2Register) {
+// v2DesignEIDSet 把 §3 白名单拆成集合。
+func v2DesignEIDSet() map[string]bool {
+	out := map[string]bool{}
+	for _, id := range strings.Fields(v2DesignEIDs) {
+		out[id] = true
+	}
+	return out
+}
+
+// v2CheckProducts 落实 R-B：登记的 `[R]/[Q]` 必须有产物 + 合格 mutation.log（R-E）。
+func v2CheckProducts(t *testing.T, root string, reg v2Merged) {
 	t.Helper()
 	var missing []string
 	for _, id := range reg.products {
@@ -185,8 +316,8 @@ func v2CheckProducts(t *testing.T, root string, reg v2Register) {
 	}
 }
 
-// v2CheckTestEvidence 校验 `[T]` 存量：目录存在 + 非空 mutation.log。
-func v2CheckTestEvidence(t *testing.T, root string, reg v2Register) {
+// v2CheckTestEvidence 校验 `[T]` 存量：目录存在 + 合格 mutation.log（R-E）。
+func v2CheckTestEvidence(t *testing.T, root string, reg v2Merged) {
 	t.Helper()
 	var missing []string
 	for _, id := range reg.tests {
@@ -210,30 +341,25 @@ func v2CheckTestEvidence(t *testing.T, root string, reg v2Register) {
 	}
 }
 
-// v2CheckNoneDeclaration 落实 R-C：none 必须有理由，且不得同时登记条目。
-func v2CheckNoneDeclaration(t *testing.T, root string, reg v2Register) {
+// v2CheckNoneDeclaration 落实 R-C：none 必须有理由，且全仓不得同时有 `[R]/[Q]` 条目。
+func v2CheckNoneDeclaration(t *testing.T, reg v2Merged) {
 	t.Helper()
-	if !reg.noneDeclared {
-		return
-	}
-	reason := strings.TrimSpace(strings.Join(reg.reason, "\n"))
-	if reason == "" || !strings.Contains(reason, "理由") {
-		t.Errorf("R-C 失败：reports/v2/COVERAGE.md 声明 none 后必须紧跟「理由：…」说明本仓为何没有 `[R]/[Q]` 产物类验收，当前为空或缺「理由」标记")
-	}
-	if len(reg.products) > 0 {
-		t.Errorf("R-C 失败：COVERAGE.md 声明 none 的同时又登记了 E-ID %v —— 二者互斥", reg.products)
+	for _, decl := range reg.none {
+		if decl.reason == "" || !strings.Contains(decl.reason, "理由") {
+			t.Errorf("R-C 失败：%s 声明 none 后必须紧跟「理由：…」说明本仓为何没有 `[R]/[Q]` 产物类验收，当前为空或缺「理由」标记", decl.file)
+		}
+		if len(reg.products) > 0 {
+			t.Errorf("R-C 失败：%s 声明 none，但全仓仍有 `[R]/[Q]` 登记 %v —— 二者互斥（none 只约束产物类，`[T]` 存量不受影响）", decl.file, reg.products)
+		}
 	}
 }
 
-// v2CheckOrphanDirs 落实 R-C 的「none ⇒ 无 E-* 目录」与 R-D 的「有目录没登记 ⇒ 恒红」。
-func v2CheckOrphanDirs(t *testing.T, root string, reg v2Register) {
+// v2CheckOrphanDirs 落实 R-D：入库的 E-* 目录必须被某个登记文件认领。
+func v2CheckOrphanDirs(t *testing.T, root string, reg v2Merged) {
 	t.Helper()
 	dirs, tracked := v2EVDirs(root)
 	registered := map[string]bool{}
-	for _, id := range reg.products {
-		registered[id] = true
-	}
-	for _, id := range reg.tests {
+	for _, id := range append(append([]string{}, reg.products...), reg.tests...) {
 		registered[id] = true
 	}
 	var orphans []string
@@ -249,11 +375,7 @@ func v2CheckOrphanDirs(t *testing.T, root string, reg v2Register) {
 	if tracked {
 		source = "git 索引"
 	}
-	if reg.noneDeclared {
-		t.Errorf("R-C 失败：COVERAGE.md 声明 none，但 %s 里存在 E-* 证据目录 %v —— 写了证据就必须登记，要么补登记要么删掉", source, orphans)
-		return
-	}
-	t.Errorf("R-D 失败：%s 里存在未登记的 E-* 证据目录 %v —— 不允许「有目录没登记」（否则删掉 COVERAGE 的一行就能让门禁放过缺证据的条目）", source, orphans)
+	t.Errorf("R-D 失败：%s 里存在未登记的 E-* 证据目录 %v —— 不允许「有目录没登记」（否则删掉一行登记就能让门禁放过缺证据的条目）", source, orphans)
 }
 
 // v2EVDirs 返回 reports/v2/ 下的 E-* 目录编号。
