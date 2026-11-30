@@ -80,6 +80,32 @@ func TestDatasetHashParity_ResolveEchoIsIdentityInput(t *testing.T) {
 	}
 }
 
+// 同一数据集连续两次 run（core 每次传新的 `as_of=now`）必须都成功且身份不变：
+// `as_of` 是求值坐标、不进身份（DATA-V2-SNAPSHOT-ASOF-NOT-IDENTITY）。
+// 这条是 2026-11-30 真栈联跑暴露的 500（`snapshot_mismatch`）的回归判据。
+func TestResolve_ConsecutiveRunsWithNewAsOfBothSucceed(t *testing.T) {
+	srv := newServer(newTestAggregator(t, []string{"600519.SH"}))
+
+	first := httptest.NewRecorder()
+	srv.Routes().ServeHTTP(first, httptest.NewRequest(http.MethodGet, resolveQuery, nil))
+	require.Equal(t, http.StatusOK, first.Code, first.Body.String())
+
+	later := strings.Replace(resolveQuery, "as_of=2026-01-10T00:00:00Z", "as_of=2026-01-10T06:30:00Z", 1)
+	second := httptest.NewRecorder()
+	srv.Routes().ServeHTTP(second, httptest.NewRequest(http.MethodGet, later, nil))
+	require.Equal(t, http.StatusOK, second.Code, "as_of 推进不是身份变化，第二次 resolve 不许 500：%s", second.Body.String())
+
+	var a, b struct {
+		Hash     string           `json:"dataset_hash"`
+		Metadata serving.Metadata `json:"metadata"`
+	}
+	require.NoError(t, jsonUnmarshal(first.Body.Bytes(), &a))
+	require.NoError(t, jsonUnmarshal(second.Body.Bytes(), &b))
+	require.Equal(t, a.Hash, b.Hash, "内容未变 ⇒ dataset_snapshot_hash 不变")
+	require.True(t, b.Metadata.AsOf.Equal(a.Metadata.AsOf),
+		"快照 as_of 记录首次物化坐标，仍可追溯")
+}
+
 // identityDiff 输出 core 侧六分量与两侧 hash，破坏验证时用于指出漂移分量。
 func identityDiff(core contracts.DatasetSnapshotInput, dataHash string) string {
 	return fmt.Sprintf("data_hash=%s\ncore_hash=%s\ncomponents: %s", dataHash, core.Hash(), components(core))

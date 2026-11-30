@@ -225,21 +225,30 @@ func TestResolve_HashCoversEveryFrozenComponent(t *testing.T) {
 	}
 }
 
-func TestResolve_AsOfIsNotInTheSixComponentsAndCollidesFailClosed(t *testing.T) {
+// `as_of` 是求值坐标，不是身份：同内容、as_of 推进 ⇒ 两次都成功且 hash 不变；
+// 内容变 ⇒ data_version 与 hash 都变，且不是 500
+// （CORE/DATA-V2-SNAPSHOT-ASOF-NOT-IDENTITY）。
+func TestResolve_AsOfIsNotIdentityAndContentChangeMintsNewHash(t *testing.T) {
 	h := newHarness(t)
 	req := baseRequest()
 	first, err := h.agg.Resolve(context.Background(), req)
 	require.NoError(t, err)
 
-	// as_of 只决定可见上界、不在冻结六分量里 ⇒ 同 hash。
+	// 同一份数据，as_of 推进一小时：内容未变 ⇒ 复用同一快照，不 500。
 	req.AsOf = req.AsOf.Add(time.Hour)
-	_, err = h.agg.Resolve(context.Background(), req)
-	require.ErrorIs(t, err, ErrSnapshotMismatch, "同 hash 不同 as_of 必须 fail-closed，不静默返回别人的数据集")
+	second, err := h.agg.Resolve(context.Background(), req)
+	require.NoError(t, err, "as_of 不是身份，第二次 resolve 不许 snapshot_mismatch")
+	require.Equal(t, first.Hash, second.Hash, "内容未变 ⇒ hash 不变")
+	require.True(t, second.Metadata.AsOf.Equal(first.Metadata.AsOf),
+		"快照的 as_of 记录首次物化的求值坐标，不随后续请求漂移")
 
-	fresh := newHarness(t)
-	second, err := fresh.agg.Resolve(context.Background(), req)
-	require.NoError(t, err)
-	require.Equal(t, first.Hash, second.Hash, "确认这是 hash 定义本身的行为，不是缓存 bug")
+	// 改一行：内容变 ⇒ data_version 变、hash 变，仍是成功响应而不是 500。
+	h.bars.bars[0].Close = h.bars.bars[0].Close + 0.5
+	third, err := h.agg.Resolve(context.Background(), req)
+	require.NoError(t, err, "内容变化必须是新 hash，而不是 500")
+	require.NotEqual(t, first.Hash, third.Hash)
+	require.NotEqual(t, first.Metadata.DataVersion, third.Metadata.DataVersion)
+	require.NotEqual(t, err, ErrSnapshotMismatch)
 }
 
 func TestResolve_PITDropsBarsNotYetVisible(t *testing.T) {

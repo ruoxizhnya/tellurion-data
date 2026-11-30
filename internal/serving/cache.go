@@ -34,7 +34,9 @@ func NewCache() *Cache {
 }
 
 // Store 落一个快照并返回可交付的 Dataset。同 hash 重复写入是幂等的；
-// 同 hash 不同内容 / 不同 metadata（例如 `as_of` 不同）⇒ ErrSnapshotMismatch。
+// 同 hash 不同内容 / 不同身份分量 ⇒ ErrSnapshotMismatch。`as_of` 只决定可见
+// 上界、不是身份（`DATA-V2-SNAPSHOT-ASOF-NOT-IDENTITY`）：内容未变时 as_of
+// 推进仍命中同一快照，快照里记录的 as_of 保持**首次物化**的求值坐标。
 func (c *Cache) Store(hash string, metadata Metadata, calendar []time.Time, bars map[string][]market.OHLCV) (Dataset, error) {
 	_, digest, err := encodeBars(bars)
 	if err != nil {
@@ -60,7 +62,7 @@ func (c *Cache) store(hash string, metadata Metadata, calendar []time.Time, bars
 	defer c.mu.Unlock()
 	if existing, ok := c.entries[hash]; ok {
 		if !sameMetadata(existing.metadata, entry.metadata) {
-			return Dataset{}, fmt.Errorf("%w: %s already materialized with different metadata (same six components, different as_of?)",
+			return Dataset{}, fmt.Errorf("%w: %s already materialized with different identity metadata",
 				ErrSnapshotMismatch, hash)
 		}
 		if existing.digest != entry.digest {
@@ -113,9 +115,11 @@ func cloneMetadata(m Metadata) Metadata {
 	return m
 }
 
-// sameMetadata 比较完整 metadata（含 `as_of`）。两者都 marshal 成 JSON 再比，
-// 免得逐字段维护一份会漂的等价实现。
+// sameMetadata 比较 metadata 的**身份部分**：`as_of` 是求值坐标、不是身份，
+// 先剔掉再比（内容变了 `data_version` 会变、hash 会变，不需要 as_of 兜底）。
+// 其余字段 marshal 成 JSON 再比，免得逐字段维护一份会漂的等价实现。
 func sameMetadata(a, b Metadata) bool {
+	a.AsOf, b.AsOf = time.Time{}, time.Time{}
 	ja, errA := json.Marshal(a)
 	jb, errB := json.Marshal(b)
 	if errA != nil || errB != nil {

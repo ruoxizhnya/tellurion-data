@@ -40,15 +40,33 @@ func TestCache_StoreIsIdempotentForIdenticalContent(t *testing.T) {
 	require.Equal(t, first, second)
 }
 
-func TestCache_StoreRejectsDifferentMetadataForSameHash(t *testing.T) {
+// `as_of` 是求值坐标，不是身份（CORE/DATA-V2-SNAPSHOT-ASOF-NOT-IDENTITY）：
+// 同 hash、内容一致、`as_of` 推进 ⇒ 幂等命中同一快照，不报 500。
+func TestCache_StoreIgnoresAsOfForSameHash(t *testing.T) {
+	c := NewCache()
+	hash, meta, calendar, bars := cacheFixture(t)
+	first, err := c.Store(hash, meta, calendar, bars)
+	require.NoError(t, err)
+
+	later := meta
+	later.AsOf = meta.AsOf.Add(6 * time.Hour)
+	second, err := c.Store(hash, later, calendar, bars)
+	require.NoError(t, err, "as_of 不进身份等值比较，第二次 resolve 不许 500")
+
+	// 快照的 as_of 记录的是**首次物化**的求值坐标（可追溯），不随后续请求漂移。
+	require.True(t, second.Metadata.AsOf.Equal(first.Metadata.AsOf))
+	require.Equal(t, first.Hash, second.Hash)
+}
+
+// 身份分量（这里用 data_version）不同、hash 却相同 ⇒ 仍是缓存串号，必须拒。
+func TestCache_StoreRejectsDifferentIdentityForSameHash(t *testing.T) {
 	c := NewCache()
 	hash, meta, calendar, bars := cacheFixture(t)
 	_, err := c.Store(hash, meta, calendar, bars)
 	require.NoError(t, err)
 
-	// 同六分量、不同 as_of ⇒ 同 hash（as_of 不在冻结分量里）。
 	other := meta
-	other.AsOf = meta.AsOf.Add(time.Hour)
+	other.DataVersion = "v2"
 	_, err = c.Store(hash, other, calendar, bars)
 	require.ErrorIs(t, err, ErrSnapshotMismatch)
 }

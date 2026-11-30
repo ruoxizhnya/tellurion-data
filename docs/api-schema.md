@@ -271,6 +271,7 @@ httpapi: route="GET /datasets/resolve" status=200 dur_ms=3.412318
 - `dataset_hash` 是内容寻址。**唯一定义 = `tellurion-contracts:engine/provenance.go` 的 `DatasetSnapshotInput`（六分量：`universe_hash` / `window` / `frequency` / `data_version` / `calendar_hash` / `adjustment_basis`）**，本文件不重述分量（QT-03 于 2026-10-21 冻结；旧四项写法缺 `calendar_hash` 与 `adjustment_basis`，会导致「供应商补一个节假日 → 同 hash 不同结果」，已订正为引用。core 的 `pkg/backtest/contracts` 已迁入 contracts 仓，旧路径作废）。
 - 本仓**不许自行实现 hash**：调 `contracts` 的 `DatasetSnapshotInput{...}.Hash()`。
 - 同一 hash 的读请求可任意重试（无副作用）；返回内容重算 hash 不符 ⇒ `ErrSnapshotMismatch`。
+- **`as_of` 不是身份**（2026-11-30，`DATA-V2-SNAPSHOT-ASOF-NOT-IDENTITY`）：它只决定 PIT 可见上界，不参与 `dataset_snapshot_hash`，也**不参与**缓存同 hash 的等值比较——同一请求换 `as_of`、内容未变 ⇒ 两次都 200 且 hash 不变（快照 `metadata.as_of` 记录**首次物化**的求值坐标，可追溯）；内容变了 `data_version` 会变、hash 会变，同样不是 500。真正的 500 只剩「同 hash 不同内容 / 不同身份分量」这种缓存串号。
 - 写入幂等靠 `sync_jobs` / `sync_schedules` 的任务状态 + 数据点主键（目标迁 `ingest`，见 `db-schema.md` §1.5）。
 - **`POST /ingest/points` 是内容比对幂等，不是「请求体 hash 幂等」**（H4 ②）：同批次重放 ⇒ 每行走 `ON CONFLICT DO NOTHING` + 全列内容比对 ⇒ no-op 且计入 `persisted`（`persisted` = 「请求点已就位」，不是新增行数）。因此**不需要** `Idempotency-Key`：判定按行做，不按键做，重放与首次的落库结果逐字节一致。三条推论要如实读：
   1. `ingest_time` **不参与比对**（每次重放都不同，比它必然假冲突）——这是有意的排除，代价是「仅入库时刻变化」不算内容变化；

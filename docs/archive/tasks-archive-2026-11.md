@@ -39,6 +39,7 @@
 | DATA-V2-READONLY-SNAPSHOT-EXPORT | 只读研究快照导出：PIT 包 + 不可变 `export_id` + 未引用 7 天清理 | 2026-11-30 | 见本条 | [施工记录](#DATA-V2-READONLY-SNAPSHOT-EXPORT) |
 | DATA-V2-RESOLVE-AUTH | resolve 鉴权可区分：401 `unauthenticated` vs 未登记 200 + 空串 | 2026-11-30 | 见本条 | [施工记录](#DATA-V2-RESOLVE-AUTH) |
 | DATA-V2-DATASET-HASH-PARITY | hash 跨仓对拍（路线 B）：metadata 回显即身份两分量 + 对拍用例 | 2026-11-30 | 见本条 | [施工记录](#DATA-V2-DATASET-HASH-PARITY) |
+| DATA-V2-SNAPSHOT-ASOF-NOT-IDENTITY | `as_of` 退出身份等值比较：二次 resolve 不再 500，hash 不变 | 2026-11-30 | 见本条 | [施工记录](#DATA-V2-SNAPSHOT-ASOF-NOT-IDENTITY) |
 
 ---
 
@@ -1156,6 +1157,27 @@
 - **破坏验证（真做真还原）**：① `metadata.adjustment_basis` 追加 `+unpinned` ⇒ 用例红，报文点名 `adjustment_basis`（三种口径各红一次）；② `metadata.calendar_hash` 换成截短日历的 hash（同时放宽 `validateEcho` 以便走到断言）⇒ 用例红，报文点名 `calendar_hash` 并给出两个 hash；逐字节还原后全绿。
 - **文档**：`dataflow.md` §2 新增「dataset 身份对拍」+ 不变量 14；`api-schema.md` §1 resolve 行补「回显即身份分量」与判据。
 - **状态**：**本地提交、未推送**——与 core 腿同批放行（任一侧单独合入视为未完成）。
+
+<a id="DATA-V2-SNAPSHOT-ASOF-NOT-IDENTITY"></a>
+### DATA-V2-SNAPSHOT-ASOF-NOT-IDENTITY · `as_of` 不是身份：二次 resolve 不再 500（跨仓单，data 主单）[P1] ✅ 2026-11-30
+
+> 档 5（v2 门禁，真栈联跑缺陷）· 互指：`tellurion:docs/TASKS.md` → `CORE-V2-P1A-SNAPSHOT-ASOF-NOT-IDENTITY`（core 腿）· 来源：2026-11-30 真栈联跑
+
+- **① 目标**：同一数据集连续两次 run（core 每次传 `as_of=time.Now()`）都成功，且 `dataset_snapshot_hash` 不变；「同 hash」绝不因为求值坐标不同而被判成串号。
+- **② 上下文（实测）**：`internal/serving/cache.go:62` 的 `sameMetadata` 把 `as_of` 一起比（JSON 全等），而 `as_of` 不进六分量 hash ⇒ 第二次 resolve 撞同 hash、metadata 不等 ⇒ 500 `snapshot_mismatch`（"same six components, different as_of?"）。
+- **③ 要求**：① `sameMetadata` 不再比较 `as_of`，但 `as_of` 仍记录在 metadata 里（可追溯，取**首次物化**坐标）；② 判据：同一请求不同 `as_of`、内容未变 ⇒ 两次都成功且 hash 不变；内容变化 ⇒ `data_version` 变、hash 变，且不是 500；③ 破坏验证：把 `as_of` 加回比较 ⇒ 500 重现，用例必红。
+- **④ 约束与非目标**：不改 `dataset_snapshot_hash` 的六分量定义（`as_of` 仍**不是**第七分量）；不覆盖已有快照；不放宽「同 hash 不同内容」的 500。
+- **⑤ 验收**：① `go test ./internal/serving -run 'TestCache_StoreIgnoresAsOfForSameHash|TestCache_StoreRejectsDifferentIdentityForSameHash|TestResolve_AsOfIsNotIdentityAndContentChangeMintsNewHash' -count=1` PASS；`go test ./internal/httpapi -run TestResolve_ConsecutiveRunsWithNewAsOfBothSucceed -count=1` PASS；② 破坏验证：`sameMetadata` 恢复比较 `as_of` ⇒ 上述用例红（500 重现），逐字节还原后绿；③ 跨仓验收（core 腿）：同一数据集连续两次 run 均成功且 `dataset_snapshot_hash` 不变。
+- **⑥ 边界**：缓存等值口径与用例在本仓；core 传参与 run 证据在 core；两侧同批合入。
+
+**施工记录（2026-11-30）**：
+
+- **改动**：`sameMetadata` 比较前把两侧 `AsOf` 归零（其余字段仍 JSON 全等），错误文案改为 `different identity metadata`；`Store` 注释与缓存头注释同步。首写者胜：快照 `metadata.as_of` 保持首次物化的求值坐标，后续同内容请求复用它（可追溯、不漂移）。
+- **判据**：`TestCache_StoreIgnoresAsOfForSameHash`（同 hash 换 as_of ⇒ 成功且 as_of 不漂）、`TestCache_StoreRejectsDifferentIdentityForSameHash`（data_version 变而 hash 同 ⇒ 仍 500）、`TestResolve_AsOfIsNotIdentityAndContentChangeMintsNewHash`（两次成功同 hash；改一行 ⇒ 新 data_version / 新 hash，不是 500）、HTTP 回归 `TestResolve_ConsecutiveRunsWithNewAsOfBothSucceed`。
+- **破坏验证（真做真还原）**：注释掉 `sameMetadata` 的 `AsOf` 归零 ⇒ 三条用例红，HTTP 用例复现线上原文 `snapshot_mismatch ... already materialized with different identity metadata`；还原后全绿。
+- **文档**：`dataflow.md` 失败模式表新增「同内容 + 新 as_of」行；`api-schema.md` §3 新增「`as_of` 不是身份」条。
+- **覆盖**：`internal/serving` 覆盖率不回退（新增分支由上述用例覆盖）。
+
 
 
 
