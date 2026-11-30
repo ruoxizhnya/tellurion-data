@@ -1,7 +1,61 @@
-# E-V16-1 · mutation.log
+# E-V16-1 · mutation.log（D-15 宽度半边）
 
-=== E-V16-1 / mutation #1（未执行） ===
-time (local)      : 2026-12-01
-状态              : 未执行 —— 本条尚无产物可破坏
-原因              : D-15 未施工；列集合依赖 D-14 契约数据模型
-重开条件          : 见 UNCOVERED.md「重开条件」三段；落地后在此追加真实破坏验证记录
+- 判据命令：`go test ./internal/schema -run TestWidthMatrix -count=1`
+- 执行日：2026-12-01
+- 执行树：`c:\Users\ruoxi\Workspace\tellurion-data` 工作区（本用例只跑 `internal/schema`；
+  同仓其它会话在 `internal/ingest` 有在飞未提交文件，与本条无关）
+
+## 破坏 #1：矩阵里一条「已接入」的落点指向不存在的列
+
+改法：`reports/v2/E-V16-1/width-matrix.csv` 中 `两融,rzye` 行的落点
+`market.margin_trading.rzye` → `market.margin_trading.no_such_col`（其余行不动）。
+
+```
+sha256 width-matrix.csv（改前）  : 3dcea77fa5e185816c34e338cea50462cb90f90e3ca3e5b9be582fdc11569cb3
+sha256 width-matrix.csv（改坏）  : 5b17b78c9ca3b70ba3539614a0f66a51ad8ce16a7d1c9b92306bdbf1252dee3e
+--- FAIL: TestWidthMatrix (0.00s)
+    width_matrix_test.go:74: 第 2 行：矩阵声称 两融.rzye 已接入，但 Statements() 里没有这个落点 "market.margin_trading.no_such_col"
+FAIL
+FAIL	tellurion-data/internal/schema	0.067s
+exit code : 1
+```
+
+还原后：
+
+```
+sha256 width-matrix.csv（还原）  : 3dcea77fa5e185816c34e338cea50462cb90f90e3ca3e5b9be582fdc11569cb3
+ok  	tellurion-data/internal/schema	0.091s
+exit code : 0
+```
+
+改前/还原两处 SHA256 相同 ⇒ 文件与改坏前**逐字节一致**（byte-identical）。
+
+## 破坏 #2：从 DDL 删掉 `daily_basic` 的 `total_share` 加列
+
+改法：`internal/schema/market.go` 删除
+`ALTER TABLE IF EXISTS market.daily_basic ADD COLUMN IF NOT EXISTS total_share DOUBLE PRECISION` 一条。
+
+```
+sha256 market.go（改前）  : e7eb9e373753188320ef9c91a7309c73f206f0d4420a88962ce2d470317079b2
+sha256 market.go（改坏）  : 85c2d790c5dadf0f6222bdde487def1760d28389b8e51d2a9d62f0f1675e3d68
+--- FAIL: TestWidthMatrix (0.00s)
+    width_matrix_test.go:74: 第 30 行：矩阵声称 日频估值.total_share 已接入，但 Statements() 里没有这个落点 "market.daily_basic.total_share"
+FAIL
+FAIL	tellurion-data/internal/schema	0.061s
+exit code : 1
+```
+
+还原后：
+
+```
+sha256 market.go（还原）  : e7eb9e373753188320ef9c91a7309c73f206f0d4420a88962ce2d470317079b2
+ok  	tellurion-data/internal/schema	0.060s
+exit code : 0
+```
+
+改前/还原两处 SHA256 相同 ⇒ 与改坏前**逐字节一致**（byte-identical）。
+
+## 结论
+
+两条改坏各以非零 exit（1）失败，且失败原因直指被改的那一行；还原后复跑 exit 0。
+矩阵不是「有文件就算过」：它必须逐行对得上 `Statements()` 的真实列。

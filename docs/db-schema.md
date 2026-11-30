@@ -1,7 +1,7 @@
 ---
 status: active
-last-verified: 2026-11-30
-verified-by: 2026-12-01 D-14（ADR-050 合约/条款四类型）落地：新增 `market.contracts` / `market.term_structure_points` / `market.clause_states` 与 `market.stocks` 四列，`TableNames()` 25 → 28，新增 §1.6 与 §9.2 三行；此前：2026-11-30 as-built 对账：订正 §9.4 历史句的"22 张"为"X1d 当时 22 张，此后新增 3 张，现为 25 张"；此前：2026-11-30 文档复核（新增 v2 目标指针 / 目标增量节与本次治理修复；仅文档复核，未重验代码现状）；此前：裁决 ⑰ 施工 —— `market.index_daily` 撤认领：本仓 `internal/schema` 的 DDL / `TableNames()` 条目 / C 集豁免三处删除，`TableNames()` 23 → 22 张，新增守卫 `TestIndexDaily_IsNotOwnedByThisRepo`；§1.1 / §6.2 / §7 / §8 同步订正。真 PG 重放腿复跑（`TestSchemaReplay_TwoRunsLeaveShapeUnchanged` PASS）
+last-verified: 2026-12-01
+verified-by: 2026-12-01 D-15（数据宽度补项）落地：新增 `market.margin_trading` / `market.share_unlock` / `market.share_pledge` / `market.etf_shares` 四表与 `market.daily_basic` 三列（`total_share` / `float_share` / `free_share`，幂等 `ADD COLUMN`），`TableNames()` 28 → 32，新增 §1.7 与 §9.2 四行（⏸ 零写者），宽度矩阵见 `reports/v2/E-V16-1/width-matrix.csv`；此前：2026-12-01 D-14（ADR-050 合约/条款四类型）落地：新增 `market.contracts` / `market.term_structure_points` / `market.clause_states` 与 `market.stocks` 四列，`TableNames()` 25 → 28，新增 §1.6 与 §9.2 三行；此前：2026-11-30 as-built 对账：订正 §9.4 历史句的"22 张"为"X1d 当时 22 张，此后新增 3 张，现为 25 张"；此前：2026-11-30 文档复核（新增 v2 目标指针 / 目标增量节与本次治理修复；仅文档复核，未重验代码现状）；此前：裁决 ⑰ 施工 —— `market.index_daily` 撤认领：本仓 `internal/schema` 的 DDL / `TableNames()` 条目 / C 集豁免三处删除，`TableNames()` 23 → 22 张，新增守卫 `TestIndexDaily_IsNotOwnedByThisRepo`；§1.1 / §6.2 / §7 / §8 同步订正。真 PG 重放腿复跑（`TestSchemaReplay_TwoRunsLeaveShapeUnchanged` PASS）
 ---
 
 # DB Schema — tellurion-data
@@ -43,6 +43,21 @@ verified-by: 2026-12-01 D-14（ADR-050 合约/条款四类型）落地：新增 
 
 > 三张新表**只由本仓 DDL 建在 `market`**（不经 `public`），因此不进 `migrations/0001_x1d_set_schema*` 那次历史搬迁的冻结清单。模型冲突（同 ID 不同语义）**拒绝迁移、不做 upsert**（ADR-050 §D3）。
 
+### 1.7 现有资产宽度补项（D-15，`I-V16.P2`）
+
+| 真实表 | 内容 |
+|---|---|
+| `margin_trading` | 两融日频明细：融资余额/买入/偿还（`rzye`/`rzmre`/`rzche`）与融券余额/余量/卖出/偿还（`rqye`/`rqyl`/`rqmcl`/`rqchl`）+ `rzrqye`；身份 `(ts_code, trade_date, source)` |
+| `share_unlock` | 限售解禁：`ann_date`（可见性锚点）与 `float_date`（事件日）双时间、`float_share`/`float_ratio`/`holder_name`/`share_type`；身份 `(ts_code, float_date, holder_name, source)` |
+| `share_pledge` | 股权质押：按公告日的 `pledge_share`/`pledge_ratio`（含 `holder_name`）；身份 `(ts_code, ann_date, holder_name, source)` |
+| `etf_shares` | ETF 份额：`total_share`（`unit` 固定 `share`）；身份 `(ts_code, trade_date, source)` |
+| `stocks` 之外的 `daily_basic`（扩列） | `total_share` / `float_share` / `free_share` 三列以幂等 `ADD COLUMN` 前滚，不改既有列类型/单位；上游未回即 NULL（缺失≠0） |
+
+> 四张新表**只由本仓 DDL 建在 `market`**，不进 0001 冻结清单（白名单逐表登记理由见
+> `internal/schema/migration_sql_test.go`）。本轮只落表列与声明字段，**取数与写面未接入**：
+> 宽度矩阵 `reports/v2/E-V16-1/width-matrix.csv` 逐字段标「已接入 / 未接入」，上游有而本仓
+> 不建的字段显式写「未接入」，不以空表冒充已接入。
+
 
 ### 1.2 基本面
 
@@ -55,7 +70,7 @@ verified-by: 2026-12-01 D-14（ADR-050 合约/条款四类型）落地：新增 
 
 ### 1.3 因子（不属本仓）
 
-> **归属现状（2026-11-11 订正；2026-11-12 增至 25 张；2026-12-01 ADR-050 增至 28 张）**：本仓 `internal/schema/schema.go` 的 `TableNames()` 实测 **28 张表**（`market` 24 + `ingest` 4），全部是 `ingest.*` / `market.*`，**不含任何 `factor_*`**。下表列的是因子域的历史/目标说明，**不是本仓物理表清单**；这些表的物理 DDL 与写者今天都在 `tellurion`（core）的 `public` schema。
+> **归属现状（2026-11-11 订正；2026-11-12 增至 25 张；2026-12-01 ADR-050 增至 28 张；同日 D-15 宽度补项增至 32 张）**：本仓 `internal/schema/schema.go` 的 `TableNames()` 实测 **32 张表**（`market` 28 + `ingest` 4），全部是 `ingest.*` / `market.*`，**不含任何 `factor_*`**。下表列的是因子域的历史/目标说明，**不是本仓物理表清单**；这些表的物理 DDL 与写者今天都在 `tellurion`（core）的 `public` schema。
 
 | 表 | 内容与今天的 owner |
 |---|---|
@@ -272,9 +287,9 @@ verified-by: 2026-12-01 D-14（ADR-050 合约/条款四类型）落地：新增 
 
 ## 9. 逐表 writer / reader 清单（SVC-DATA-G3 ③，2026-11-10）
 
-> **表名口径** = `internal/schema.TableNames()` 的 **28 张**（`market` 24 + `ingest` 4）。
+> **表名口径** = `internal/schema.TableNames()` 的 **32 张**（`market` 28 + `ingest` 4）。
 > **取证方式**：本仓写者/读方逐条点名 `internal/store`、`internal/sync`、`internal/schema` 的 SQL 常量与端口实现；core 侧实测
-> `git grep -nE '(INSERT INTO|UPDATE|DELETE FROM|TRUNCATE)[[:space:]]+(market|ingest)\.' -- '*.go' ':!*_test.go'` ⇒ 唯一命中 `pkg/storage/index_daily.go:31`（`market.index_daily`，**不属本仓 25 张**）。
+> `git grep -nE '(INSERT INTO|UPDATE|DELETE FROM|TRUNCATE)[[:space:]]+(market|ingest)\.' -- '*.go' ':!*_test.go'` ⇒ 唯一命中 `pkg/storage/index_daily.go:31`（`market.index_daily`，**不属本仓 32 张**）。
 > core `cmd/data` / `pkg/data` 已于 `a96d836`（2026-11-08）整体删除；`Test-Path cmd/data` / `Test-Path pkg/data` 均为 False。
 
 ### 9.1 有本仓写者的表（21 张）
@@ -305,7 +320,7 @@ verified-by: 2026-12-01 D-14（ADR-050 合约/条款四类型）落地：新增 
 
 > 参考数据的解析契约（`stock_basic` / `trade_cal` 字段形状、缺列 fail-closed）由 `internal/sync/reference_contract_test.go` + `testdata/*.json` 钉住；2026-11-11 已用 `TUSHARE_TOKEN` 线上核对（L 5580 行 / D 343 行 / `trade_cal` 4 列），**未**走过生产部署后的作业级写入。
 
-### 9.2 零写者的表（3 张存量 + 3 张合约模型表 + 1 张哨兵；均为「挂起」，见 ADR-0008 / ADR-050）
+### 9.2 零写者的表（3 张存量 + 3 张合约模型表 + 4 张宽度补项表 + 1 张哨兵；均为「挂起」，见 ADR-0008 / ADR-050 / D-15）
 
 | 表 | 本仓写者 | 本仓读方 | 处置（2026-11-12） |
 |---|---|---|---|
@@ -315,12 +330,16 @@ verified-by: 2026-12-01 D-14（ADR-050 合约/条款四类型）落地：新增 
 | `market.contracts` | 无 | 无 | ⏸ 挂起（2026-12-01，ADR-050 / D-14 只落模型与 DDL）。重开 = D-16 新资产声明开工 |
 | `market.term_structure_points` | 无 | 无 | ⏸ 挂起：同上。重开 = 期限结构取数腿开工 |
 | `market.clause_states` | 无 | 无 | ⏸ 挂起：同上。重开 = D-19 治理事件源开工（条款证据链） |
+| `market.margin_trading` | 无 | 无 | ⏸ 挂起（2026-12-01，D-15 只落表列与声明字段，见 §1.7）。重开 = 两融取数与写面开工 |
+| `market.share_unlock` | 无 | 无 | ⏸ 挂起：同上。重开 = 解禁取数与写面开工（可见性走 `ann_date`） |
+| `market.share_pledge` | 无 | 无 | ⏸ 挂起：同上。重开 = 质押取数与写面开工 |
+| `market.etf_shares` | 无 | 无 | ⏸ 挂起：同上。重开 = ETF 份额取数与写面开工 |
 | `ingest.data_migrations` | 仅 `schema.BackfillStatements()` 哨兵（`-tags backfill`，运维执行） | 回填 guard | 不是日常写者，不计入上表 |
 
 > `market.index_constituents` 已于 2026-11-12 移出本表（重开 `DATA-INDEX-CONSTITUENTS`；2026-11-30 起写者为 `AdvanceIndexConstituents` + `ReplaceIndexConstituentHistory`，见 §9.1 与 §9.6）。
 > `ingest.raw` 已移出本表：2026-11-12 起由本仓证据归档面接管（ADR-0010，见 §9.1 与 §9.5）。
 
-### 9.3 与本仓相关但不属 28 张的一张表
+### 9.3 与本仓相关但不属 32 张的一张表
 
 | 表 | 归属 | 写者 | 本仓读方 |
 |---|---|---|---|
@@ -331,9 +350,9 @@ verified-by: 2026-12-01 D-14（ADR-050 合约/条款四类型）落地：新增 
 ### 9.4 结论
 
 - **G3 ①「唯一 writer 变成本仓」成立**：core 非测试代码对 `market.*` / `ingest.*` 的写点 = 0（唯一例外是裁决 ⑰ 显式留给 core 的 `market.index_daily`）。
-- **零写者已从 7 张降到 3 张**：`stocks` / `trading_calendar` 补了参考数据写者（ADR-0008），`ingest.raw` 由证据归档面接管（ADR-0010），`index_constituents` 由指数成分腿接管（2026-11-12，§9.6）；剩余 `dividends` / `splits` / `market_activity` 登记为 **⏸ 挂起**（各带重开条件，不计开放项），不再有「无归属」的零写者。2026-12-01 起 `contracts` / `term_structure_points` / `clause_states` 三张 ADR-050 模型表同样是 **⏸ 挂起**（D-14 只落模型与 DDL，写面归 D-16/D-19）。
+- **零写者已从 7 张降到 3 张**：`stocks` / `trading_calendar` 补了参考数据写者（ADR-0008），`ingest.raw` 由证据归档面接管（ADR-0010），`index_constituents` 由指数成分腿接管（2026-11-12，§9.6）；剩余 `dividends` / `splits` / `market_activity` 登记为 **⏸ 挂起**（各带重开条件，不计开放项），不再有「无归属」的零写者。2026-12-01 起 `contracts` / `term_structure_points` / `clause_states` 三张 ADR-050 模型表同样是 **⏸ 挂起**（D-14 只落模型与 DDL，写面归 D-16/D-19）；同日 D-15 的四张宽度补项表（`margin_trading` / `share_unlock` / `share_pledge` / `etf_shares`）也只落表列与声明字段，同样 **⏸ 挂起**（取数与写面另单）。
 - **读方覆盖**：9 张业务表 + 2 张作业表有本仓读端点（`ohlcv_daily_qfq` / `ohlcv_minute` / `stocks` / `trading_calendar` / `index_constituents` / `ingest.raw` / `sync_jobs` / `sync_schedules`）；其余 15 张中 11 张只写不读、3 张挂起零写零读、1 张回填哨兵；新增的 `market.stock_fundamentals` 与 `market.daily_basic` 也**只写不读**（core 切读前，2026-11-12，ADR-0012）。
-- **X1d 物理 `SET SCHEMA` + `visible_at` 回填已在本机实例执行（2026-11-10）**：X1d 当时搬迁 22 张目标表；此后新增 6 张（3 张参考/估值表 + 3 张 ADR-050 合约模型表，以 §1 表清单为准），当前 `TableNames()` 为 **28 张**（4 `ingest` + 24 `market`），`public` 归 0、A 集 NULL 归 0、哨兵 12、幂等复跑通过（`docs/archive/x1d-local-replay-2026-11-10.md`）；未接触远端/生产库。
+- **X1d 物理 `SET SCHEMA` + `visible_at` 回填已在本机实例执行（2026-11-10）**：X1d 当时搬迁 22 张目标表；此后新增 10 张（3 张参考/估值表 + 3 张 ADR-050 合约模型表 + 4 张 D-15 宽度补项表，以 §1 表清单为准），当前 `TableNames()` 为 **32 张**（4 `ingest` + 28 `market`），`public` 归 0、A 集 NULL 归 0、哨兵 12、幂等复跑通过（`docs/archive/x1d-local-replay-2026-11-10.md`）；未接触远端/生产库。
 
 ### 9.5 `ingest.raw` 证据归档面口径（2026-11-12，ADR-0010）
 

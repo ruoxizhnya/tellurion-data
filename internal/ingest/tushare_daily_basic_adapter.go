@@ -82,6 +82,15 @@ func (a *TushareDailyBasicAdapter) Schema(dataType string) (DataSchema, error) {
 			{Name: "turnover_rate", Type: "float", Required: false, Unit: "percent"},
 			{Name: "turnover_rate_f", Type: "float", Required: false, Unit: "percent"},
 			{Name: "volume_ratio", Type: "float", Required: false},
+			// D-15（I-V16.P2）宽度补项：股本三列同属上游 daily_basic 端点，
+			// 落点是 market.daily_basic 的三条幂等加列（total_share /
+			// float_share / free_share）。单位固定为 share，非必填——上游
+			// 未回即 NULL（缺失≠0），不拿 0 顶包。本仓传输今天只回换手率
+			// 三列，因此写入时这三列落 NULL；宽度矩阵
+			// reports/v2/E-V16-1/width-matrix.csv 逐行登记来源与是否接入。
+			{Name: "total_share", Type: "float", Required: false, Unit: "share"},
+			{Name: "float_share", Type: "float", Required: false, Unit: "share"},
+			{Name: "free_share", Type: "float", Required: false, Unit: "share"},
 		},
 	}, nil
 }

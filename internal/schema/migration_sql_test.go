@@ -34,6 +34,15 @@ var newTablesAllowlist = []string{
 	"market.term_structure_points",
 	// market.clause_states：同上，ADR-050 的条款状态机表（主键含 version）。
 	"market.clause_states",
+	// market.margin_trading：2026-12-01 D-15（I-V16.P2）宽度补项的两融明细表，
+	// 建表即在 market；写进 down.sql 会把两融数据搬回 public。
+	"market.margin_trading",
+	// market.share_unlock：同上，限售解禁表（公告日 + 解禁日双锚点）。
+	"market.share_unlock",
+	// market.share_pledge：同上，股权质押表（按公告日的质押比例）。
+	"market.share_pledge",
+	// market.etf_shares：同上，ETF 份额表。三张同批建在 market，均不经 public。
+	"market.etf_shares",
 }
 
 // migrationScriptNames 是必须与 TableNames() 对账的三份 X1d 脚本。

@@ -185,6 +185,12 @@ func MarketStatements() []string {
 			circ_mv    DOUBLE PRECISION,
 			CONSTRAINT pk_daily_basic PRIMARY KEY (ts_code, trade_date)
 		)`,
+		// D-15（`I-V16.P2`）宽度补项：股本三列与 `daily_basic` 其余列同源
+		// （Tushare `daily_basic` 端点），走幂等加列前滚，**不改既有列类型/单位**。
+		// 上游未回的交易日落 NULL，不折 0（缺失≠0）。
+		`ALTER TABLE IF EXISTS market.daily_basic ADD COLUMN IF NOT EXISTS total_share DOUBLE PRECISION`,
+		`ALTER TABLE IF EXISTS market.daily_basic ADD COLUMN IF NOT EXISTS float_share DOUBLE PRECISION`,
+		`ALTER TABLE IF EXISTS market.daily_basic ADD COLUMN IF NOT EXISTS free_share DOUBLE PRECISION`,
 
 		// 板块快照
 		`CREATE TABLE IF NOT EXISTS market.sectors (
@@ -379,5 +385,77 @@ func MarketStatements() []string {
 			UNIQUE (symbol, trade_date, source)
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_market_activity_trade_date ON market.market_activity (trade_date)`,
+
+		// ── 现有资产宽度补项（D-15 / `I-V16.P2`）────────────────────────────
+		//
+		// 四类「两融 / 解禁 / 质押 / ETF 份额」各一张表，列形状对齐上游端点
+		// （`tushare:margin_detail` / `share_float` / `pledge_stat` / `fund_share`）。
+		// 宽度矩阵 `reports/v2/E-V16-1/width-matrix.csv` 的「是否接入」按
+		// **本仓有可落库表列且来源端点明确** 判定；上游有而本仓故意不建列的
+		// 字段在矩阵里写「未接入」，不以空列冒充已接入。取数/写面另单，
+		// 这里的表先按 ⏸ 零写者登记（`docs/db-schema.md` §9.2）。
+
+		// 两融（融资融券日频明细，按交易日 × 标的）
+		`CREATE TABLE IF NOT EXISTS market.margin_trading (
+			ts_code      VARCHAR(20) NOT NULL,
+			trade_date   DATE NOT NULL,
+			exchange     VARCHAR(10),
+			rzye         DOUBLE PRECISION,
+			rzmre        DOUBLE PRECISION,
+			rzche        DOUBLE PRECISION,
+			rqye         DOUBLE PRECISION,
+			rqyl         DOUBLE PRECISION,
+			rqmcl        DOUBLE PRECISION,
+			rqchl        DOUBLE PRECISION,
+			rzrqye       DOUBLE PRECISION,
+			source       VARCHAR(32) NOT NULL DEFAULT 'tushare',
+			ingest_time  TIMESTAMPTZ DEFAULT NOW(),
+			data_version INT DEFAULT 1,
+			UNIQUE (ts_code, trade_date, source)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_margin_trading_date ON market.margin_trading (trade_date DESC)`,
+
+		// 限售解禁（公告日 + 解禁日双锚点：可见性走 ann_date，事件日在 float_date）
+		`CREATE TABLE IF NOT EXISTS market.share_unlock (
+			ts_code      VARCHAR(20) NOT NULL,
+			ann_date     DATE NOT NULL,
+			float_date   DATE,
+			float_share  DOUBLE PRECISION,
+			float_ratio  DOUBLE PRECISION,
+			holder_name  VARCHAR(200),
+			share_type   VARCHAR(64),
+			source       VARCHAR(32) NOT NULL DEFAULT 'tushare',
+			ingest_time  TIMESTAMPTZ DEFAULT NOW(),
+			data_version INT DEFAULT 1,
+			UNIQUE (ts_code, float_date, holder_name, source)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_share_unlock_ann ON market.share_unlock (ann_date DESC)`,
+
+		// 股权质押（按公告日的质押比例）
+		`CREATE TABLE IF NOT EXISTS market.share_pledge (
+			ts_code      VARCHAR(20) NOT NULL,
+			ann_date     DATE NOT NULL,
+			holder_name  VARCHAR(200),
+			pledge_share DOUBLE PRECISION,
+			pledge_ratio DOUBLE PRECISION,
+			source       VARCHAR(32) NOT NULL DEFAULT 'tushare',
+			ingest_time  TIMESTAMPTZ DEFAULT NOW(),
+			data_version INT DEFAULT 1,
+			UNIQUE (ts_code, ann_date, holder_name, source)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_share_pledge_ann ON market.share_pledge (ann_date DESC)`,
+
+		// ETF 份额（场内基金份额，按交易日）
+		`CREATE TABLE IF NOT EXISTS market.etf_shares (
+			ts_code      VARCHAR(20) NOT NULL,
+			trade_date   DATE NOT NULL,
+			total_share  DOUBLE PRECISION,
+			unit         VARCHAR(16) DEFAULT 'share',
+			source       VARCHAR(32) NOT NULL DEFAULT 'tushare',
+			ingest_time  TIMESTAMPTZ DEFAULT NOW(),
+			data_version INT DEFAULT 1,
+			UNIQUE (ts_code, trade_date, source)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_etf_shares_date ON market.etf_shares (trade_date DESC)`,
 	}, contractStatements()...)
 }
