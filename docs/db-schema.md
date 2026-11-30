@@ -224,6 +224,7 @@ verified-by: 2026-11-30 文档复核（新增 v2 目标指针 / 目标增量节�
 | `sync_schedules` | ~~`tellurion:pkg/storage/sync_jobs.go:230`（`CreateSyncSchedule`）、`:326`（`UpdateSyncSchedule`）、`:346`（`DeleteSyncSchedule`）~~ **文件已删（`a96d836`，2026-11-08）** | ✅ **已接管（2026-11-10，X1c）** | 本仓 `internal/sync` 的 Scheduler（30s 扫 due + `EnqueueFromSchedule` 单事务入队并推进 `next_run_at`） |
 
 > **未取证项**：本表只钉「core 有字面写点」与「本仓无写者」两件事；**各写点在运行期是否仍被调用**（例如某个 executor 已被 feature flag 关掉）不在本单取证范围，写「未取证」，不把「有字面 SQL」冒充「线上仍在写」。
+> **订正（2026-11-30）**：上表三行的 core 写点已随 `SVC-CORE-DATA-RETIRE` **删除**，不再是「过渡写者」——`tellurion:pkg/storage/cache.go` 已无 `SaveDividendBatch` / `SaveSplitBatch`（0 命中），`tellurion:pkg/storage/market_activity.go` 文件已不存在（`Test-Path` = false）。因此 `dividends` / `splits` / `market_activity` 今天在**全仓**都是零写者（不是「等收编过渡写者」），处置与 §9.2 的 ⏸ 挂起一致；`stocks` / `trading_calendar` 两行的 core 写点仍在，未变。
 > **护栏关系**：`internal/repoguard` 只约束**写语句的 schema**（本仓只许 `market.` / `ingest.` / `pg_catalog` / `information_schema` / 临时表），**不约束表覆盖**——K3 的 10 张属于「写者缺口」，不是「越界写」，两者不能互相冒名。
 
 ## 8. `DATA_MARKET_SCHEMA` 口径与物理搬迁前置（SVC-DATA-G2 ③④，2026-11-07）
