@@ -180,6 +180,7 @@ func TestConnectors_AllPassTheRegistrationGate(t *testing.T) {
 		"eastmoney",
 		"eastmoney_sectors",
 		"eastmoney_toplist",
+		"governance",
 		"juchao",
 		"mootdx",
 		"tushare",
@@ -203,7 +204,7 @@ func TestConnectors_CoverAllWireDataTypes(t *testing.T) {
 		}
 	}
 
-	require.Equal(t, 18, total, "18 条声明（与 core declarations.go 逐条对齐）")
+	require.Equal(t, 19, total, "19 条声明（12 个既有 connector + governance；与 core declarations.go 对齐）")
 	expected := []string{
 		DataTypeOHLCDaily, DataTypeOHLCMinute, DataTypeRealtime, DataTypeCapitalFlow,
 		DataTypeFundamental, DataTypeSectors, DataTypeStockSector, DataTypeTopList,

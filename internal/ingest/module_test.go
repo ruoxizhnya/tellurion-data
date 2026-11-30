@@ -65,7 +65,7 @@ func TestRegisteredModules_ReturnsSortedSnapshot(t *testing.T) {
 	assert.Equal(t, "zz_feed", mods[1].Name)
 }
 
-// 空配置 = 历史默认：12 个内置 connector 全登记，外部模块排在它们之后。
+// 空配置 = 历史默认：13 个内置 connector 全登记，外部模块排在它们之后。
 func TestMount_DefaultOrderKeepsBuiltinsFirst(t *testing.T) {
 	isolateModules(t)
 
@@ -74,7 +74,7 @@ func TestMount_DefaultOrderKeepsBuiltinsFirst(t *testing.T) {
 
 	reg, err := Mount(Transports{}, MountConfig{})
 	require.NoError(t, err)
-	assert.Len(t, reg.Names(), 13, "12 个内置 + 1 个外部模块")
+	assert.Len(t, reg.Names(), 14, "13 个内置 + 1 个外部模块")
 	assert.Equal(t, []string{"tushare", "mootdx", "second_source"}, reg.Chains()[DataTypeOHLCDaily],
 		"未配置优先级的模块排在注册顺序之后")
 }

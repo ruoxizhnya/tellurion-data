@@ -1,0 +1,48 @@
+# E-V31-1 · 破坏验证（D-19 / I-V31.P1）
+
+## 突变
+
+把 `internal/ingest/declarations_governance.go` 的主数据约束
+
+```go
+if !master(symbol) {
+```
+
+改成 `if false && !master(symbol) {`（主数据未命中也不再拒绝）。
+
+改动前 SHA256（`Get-FileHash internal/ingest/declarations_governance.go -Algorithm SHA256`）：
+
+```
+CABD3E4EAF0306B1AAB08F291F7B81A2FFAE625BEBF1949D805277CF4AD360CC
+```
+
+## 改坏后的失败证据
+
+```text
+go test ./internal/ingest -run TestGovernanceSourceRejectsMissingMaster -count=1 -v
+=== RUN   TestGovernanceSourceRejectsMissingMaster
+    governance_test.go:125:
+        	Error:      	Expected error with "ingest: governance event symbol is not in the instrument master" in chain but got nil.
+--- FAIL: TestGovernanceSourceRejectsMissingMaster (0.00s)
+FAIL
+FAIL	tellurion-data/internal/ingest	0.055s
+exit code: 1
+```
+
+## 还原与复绿
+
+把该行逐字节写回原样后，SHA256：
+
+```
+CABD3E4EAF0306B1AAB08F291F7B81A2FFAE625BEBF1949D805277CF4AD360CC
+```
+
+还原前后 SHA256 相同，文件逐字节一致（byte-identical）。
+
+```text
+go test ./internal/ingest -count=1
+ok  	tellurion-data/internal/ingest	0.058s
+exit code: 0
+```
+
+结论：拿掉主数据拒绝分支，「缺主数据 ⇒ 拒绝入库」必红；逐字节还原后复绿。
