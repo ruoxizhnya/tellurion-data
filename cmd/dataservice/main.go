@@ -43,6 +43,7 @@ import (
 	"tellurion-data/internal/ingest"
 	"tellurion-data/internal/schema"
 	"tellurion-data/internal/serving"
+	"tellurion-data/internal/sources"
 	"tellurion-data/internal/store"
 	"tellurion-data/internal/sync"
 	"tellurion-data/internal/transport/tushare"
@@ -332,7 +333,21 @@ func build(authOption httpapi.Option) (*httpapi.Server, func(), error) {
 		tushareClient.Baselines = baselines
 		transports.Tushare = tushareClient
 	}
-	registry, err := assembly.Registry(transports)
+	// 数据源挂载（ADR-0013）：外部模块在自己的包里注册，装配处只调一次
+	// `sources.Register()`；`DATA_SOURCES` 给出优先级，`DATA_SOURCE_<NAME>_<KEY>`
+	// 给模块配置。新增数据源不需要改本文件——除非要加一个新的模块包。
+	if err := sources.Register(); err != nil {
+		stopRetry()
+		pool.Close()
+		return nil, nil, err
+	}
+	mountConfig, err := ingest.ParseMountConfig(os.Environ())
+	if err != nil {
+		stopRetry()
+		pool.Close()
+		return nil, nil, err
+	}
+	registry, err := assembly.Mount(transports, mountConfig)
 	if err != nil {
 		stopRetry()
 		pool.Close()

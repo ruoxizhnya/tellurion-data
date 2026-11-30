@@ -38,6 +38,7 @@
 | DATA-REFDATA-JOB-WRITE | 参考数据作业级写入：约束核对 + 退市覆盖收口 | 2026-11-12 | `8c59035`、`1a6f03c` | [原文](#DATA-REFDATA-JOB-WRITE) |
 | DATA-V2-DATA-VERSION-SEMANTICS | `data_version` 语义：批次坐标 + 内容指纹（同批同值 / 改一行即变 / 非时钟派生） | 2026-11-30 | 见本条 | [施工记录](#DATA-V2-DATA-VERSION-SEMANTICS) |
 | DATA-V2-READONLY-SNAPSHOT-EXPORT | 只读研究快照导出：PIT 包 + 不可变 `export_id` + 未引用 7 天清理 | 2026-11-30 | 见本条 | [施工记录](#DATA-V2-READONLY-SNAPSHOT-EXPORT) |
+| DATA-TRANSPORT-MULTI | 传输多门 → 按新口径改写为「第二数据源接入边界与配置化挂载」（`SourceModule` + `Mount` + `DATA_SOURCES`，ADR-0013） | 2026-12-01 | 见本条 | [施工记录](#DATA-TRANSPORT-MULTI) |
 | DATA-V2-RESOLVE-AUTH | resolve 鉴权可区分：401 `unauthenticated` vs 未登记 200 + 空串 | 2026-11-30 | 见本条 | [施工记录](#DATA-V2-RESOLVE-AUTH) |
 | DATA-V2-DATASET-HASH-PARITY | hash 跨仓对拍（路线 B）：metadata 回显即身份两分量 + 对拍用例 | 2026-11-30 | 见本条 | [施工记录](#DATA-V2-DATASET-HASH-PARITY) |
 | DATA-V2-SNAPSHOT-ASOF-NOT-IDENTITY | `as_of` 退出身份等值比较：二次 resolve 不再 500，hash 不变 | 2026-11-30 | 见本条 | [施工记录](#DATA-V2-SNAPSHOT-ASOF-NOT-IDENTITY) |
@@ -1204,3 +1205,39 @@
 - **改动**：`internal/transport/tushare/index_constituents.go`（新增 `FetchIndexWeightSnapshots` / `monthWindows` / 整表归一 `normalizeIndexWeightRows` / `keepLatestSnapshot` / `dedupeSnapshot`；`FetchIndexConstituents` 复用同一条归一）、`internal/ingest/reference.go`（`IndexWeightSnapshot` + 传输面方法）、`internal/sync/index_history.go`（新作业 + `DeriveIndexConstituentIntervals`）、`internal/sync/reference.go`（作业分派 + `Advance` 口径 + `singleSnapshotDate`）、`internal/store/reference_write.go`（`ReplaceIndexConstituentHistory` / `AdvanceIndexConstituents`）、`internal/store/reference.go`（`IndexConstituentHistory` / `IndexConstituentCoverage`）、`internal/serving/legacy.go` + `internal/httpapi/legacy_read.go`（`?history=1` 与自报 `pit_eligible`）。
 - **回填实绩（隔离栈 15432 `market.*`，宿主 5432 未触碰）**：`000300.SH` 487 行 / `000905.SH` 1057 行 / `000852.SH` 2135 行，覆盖 2021-01-29..2026-10-30 共 59 期。回填走 `ReferenceRunner` 同一代码路径的临时入口（共享队列里还有旧镜像 worker 会抢单并失败，故绕开队列；入口已删除、未入库），三个失败作业已从 `ingest.sync_jobs` 清理。
 - **未做（如实）**：`GET /datasets/resolve` 的指数/别名解析仍报 `pit_eligible: false`——它尚未按 coverage 区间判定，属已知缺口（重开条件：出现按 resolve 取历史指数票池的消费者时，补 coverage 判定并加对拍用例）；agent 侧 `FetchIndexConstituents` 尚未带 `?history=1`（并行会话占用该仓，另行安排）。
+
+
+## 2026-12-01 收口（第二数据源接入边界）
+
+<a id="DATA-TRANSPORT-MULTI"></a>
+### DATA-TRANSPORT-MULTI · 传输多门（Juchao/Xueqiu/Yahoo 未验收，多门路由未定）[P2] ⏸（原文，2026-12-01 按新口径改写并收口为 ✅）
+
+- **① 目标**：把「多门传输」从代码在仓里、实际只有一门在跑的状态交代清楚，并给每门一个可判定的重开条件。
+- **② 上下文（2026-11-12 实测订正）**：已接线的门有三门——Tushare（`TUSHARE_TOKEN` 有值）、东财（**恒装配**，`cmd/dataservice/main.go:325-332`；原「未接线」表述作废）、Alpha Vantage（`ALPHA_VANTAGE_KEY` 有值才启用）。Juchao / Xueqiu / Yahoo 自带默认端点、connector 恒启用但**无真取数验收**；Mootdx 无实现（见 `DATA-MOOTDX`）。多门路由 / 优先级 / 去重口径未定。
+- **③ 要求**：重开某门时——① 接入装配与健康检查；② 与 Tushare 同形状的 fail-closed 与数据质量闸；③ 一门一条契约测试 + 一次真取数；④ 写清多门路由/优先级/去重口径。
+- **④ 约束与非目标**：不为「门多」而接门；不给未验证的 connector 发「已支持」表述。
+- **⑤ 验收**：每门有独立可复现的真取数记录与失败语义。
+- **⑥ 边界**：传输实现与装配；数据源授权与凭据归运维。
+- **重开条件**：Tushare 之外出现明确的第二数据源需求（容灾 / 字段互补 / 额度）。
+- **最近复核（2026-11-30）：不成立**。生产装配确实已有多门——`cmd/dataservice/main.go:325-334` 里东财恒装配、有 `TUSHARE_TOKEN` 才装 Tushare，Juchao/Xueqiu/Yahoo 由 connector 默认端点恒启用；但**多门路由与验收仍未定**，且重开所需的「第二数据源需求」在 11 个仓台账里**没有任何条目**（无容灾 / 字段互补 / 额度的实际诉求）。⇒ 维持 ⏸：问题不在「有没有第二门」，而在「没有需求锚点去验收它」。
+
+<a id="DATA-MOOTDX"></a>
+### DATA-MOOTDX · Mootdx 传输 [P2] ⏸（原文，2026-12-01 按新口径改写）
+
+- **① 目标**：补齐 TDX 传输门。
+- **② 上下文**：`Transports.Mootdx` 是空接口，需 TDX TCP 协议实现与可用数据源；当前仅 Tushare 一门真装配。
+- **③ 要求**：实现 TCP 协议适配 + 声明 + 至少一条契约测试；与 Tushare 同形状的 fail-closed。
+- **④ 约束与非目标**：不自造协议；不绕过数据源授权。
+- **⑤ 验收**：真连一次取数成功 + 断连失败语义。
+- **⑥ 边界**：传输实现；多门路由策略另行决定。
+- **重开条件**：拿到可用的 TDX 数据源与授权。
+- **最近复核（2026-11-30）：不成立**。**adapter 侧骨架在**（`internal/ingest/mootdx_adapter.go` 的 `MootdxTransport` 接口、`declarations_mootdx.go` 的声明、`connectors.go:43` 的字段），但**没有具体实现、也从不装配**——`cmd/dataservice/main.go:325-334` 只填 `Eastmoney` / `AlphaVantageKey` / `Tushare`，`Transports.Mootdx` 恒为 nil。⇒ 缺的是「可用的 TDX 数据源与授权」，不是代码接线。
+
+**施工记录（2026-12-01，口径变更后）**：
+
+- **口径**：主任把 `DATA-TRANSPORT-MULTI` 的范围降到「无缝支持第二数据源」，验收 = **接入新源不改核心代码、只动态挂载**。本条按新口径收口 ✅；`DATA-MOOTDX` 按同一口径改写入 ⏸（接入口径 = 一个模块 + 一行登记 + 配置，重开条件不变）。
+- **改动**：`internal/ingest/module.go`（新：`SourceModule` / `ModuleFactory` / `MountContext` / `MountSettings` / `RegisterModule` / `RegisteredModules` / `MountConfig` / `Mount` / `ParseMountConfig`；哨兵 `ErrModuleInvalid` / `ErrModuleAlreadyRegistered` / `ErrModuleNotRegistered` / `ErrModuleNotSelectable`）、`internal/ingest/connectors.go`（收敛成唯一 `builtinSpecs()`，`Connectors` / `ConnectorNames` / `builtinModules` 全部派生）、`internal/assembly/assembly.go`（新增 `Mount` 生产装配出口）、`cmd/dataservice/main.go`（`sources.Register()` → `ingest.ParseMountConfig(os.Environ())` → `assembly.Mount`）、`internal/sources/sources.go` + `internal/sources/mockfeed/`（非主源验收夹具，默认关闸）。
+- **判据**：`internal/ingest/module_test.go` 15 条（注册门 / 默认顺序 / 配置优先级驱动链与取数 / 紧选择关闸 / 未知模块与坏工厂与重名 / 环境解析 / `MountSettings` 语义 / **新源零核心改动端到端**）、`internal/sources/mockfeed/mockfeed_test.go` 7 条（默认关闸 / 配置启用 / 共享管线 / 声明同形 / 失败语义 / 适配器面 / 窗口截断）；`cmd/dataservice/main_test.go` 的装配静态断言改为 `sources.Register()` / `ingest.ParseMountConfig(os.Environ())` / `assembly.Mount(transports, mountConfig)`。
+- **破坏验证（真做真还原）**：删 `resolveOrder` 的「未列出模块追加」⇒ 默认顺序用例红；删 `Mount` 的 `SetEnabled(false)` 段 ⇒ 紧选择用例红；逐字节还原后复绿。
+- **覆盖**：带隔离测试库 DSN 全量 total **63.5%**（门 54%）；`internal/ingest/module.go` 各函数 94–100%，`internal/sources/mockfeed` 94.6%。
+- **文档**：新增 `docs/adr/0013-数据源模块注册表与配置化挂载.md`；`ARCHITECTURE.md` §2 图与 §3 组件职责、`dataflow.md` §2「启动期：数据源挂载」/ §3 失败模式 / §4 不变量 15、`AGENTS.md` §1 状态段同步订正。

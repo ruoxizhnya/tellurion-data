@@ -11,7 +11,7 @@ verified-by: 2026-11-30 as-built 对账：订正 `/api/factors/:name` 的跨仓�
 ## 1. 主链路
 
 ```
-[Tushare] [东财] [雪球/Yahoo] [巨潮/HKEX] …        ← connector（12 个，可增）
+[Tushare] [东财] [雪球/Yahoo] [巨潮/HKEX] …        ← connector / 数据源模块（内置 12 + 外部模块，按 `DATA_SOURCES` 挂载）
         │ 字段映射 + 声明 TimeSemantics / FrequencySpec
         ↓
 [归一化]  Normalizer（共享函数） + ValidatePoints + GatePoints + Deduplicate
@@ -50,6 +50,13 @@ core（回测/实盘）   analytics（基准/归因）   strategy（资产）   
 4. 命中缓存直接返回；未命中从 `market` 读并回填
 
 > **红线**：热读路径**仅供 run 前一次快照预加载**（回测启动前取完全区间进引擎快照），**禁止在回测循环内调用**——策略运行时不得直查数据面（`tellurion:docs/SPEC.md`「快照预加载，不许运行时查询」）。
+
+### 启动期：数据源挂载（ADR-0013）
+
+0. `cmd/dataservice` 先 `sources.Register()`（模块清单，每个模块在自己包里 `ingest.RegisterModule`），再 `ingest.ParseMountConfig(os.Environ())` 读 `DATA_SOURCES`（链优先级）与 `DATA_SOURCE_<NAME>_<KEY>`（模块配置），最后 `assembly.Mount` 装出注册表。
+   - 全空 = 历史默认（12 个内置按声明顺序登记，外部模块按名字排序接在后面）；
+   - `DATA_SOURCES` 非空 = 列出的模块排到链首且保留自身启停判定，未列出的模块**仍然登记、但一律关闸**（声明面与写面需要它，出网不需要它）；
+   - 配置点了没注册的模块 / 工厂失败 / 模块名与 `adapter.Name()` 不符 ⇒ **启动期失败**（`ErrModuleNotRegistered` / `ErrModuleInvalid`），不进作业层。
 
 ### 入库（写路径，冷）
 1. 触发：`POST /api/sync/jobs`（本仓作业层；调度器按 `sync_schedules` 投递）→ `sync_jobs` → worker 领取 → executor → ETL（下面 2–6 步）
@@ -172,6 +179,7 @@ ExportPackage {
 | 复权基准随取数窗口漂移 | 同一 `(symbol, trade_date)` 出现两个 `close`；扩窗补历史会改动旧价格，且 `DO NOTHING` 下补不回去 | 基准固定在 `market.adjust_baseline_changes`（ADR-0011）；用例 `TestFetchDailyOHLCV_BaselineIsPinnedAcrossWindows`；账本未装配 ⇒ 日线取数**直接失败**（不退回旧口径） |
 | 基准变更后旧行写不进去 | 只能手工删行才能对齐口径 | `extra.overwrite=true` ⇒ `ON CONFLICT (pk) DO UPDATE`；PG 用例 `TestPG_BulkInsertWithOptions_OverwriteRewritesAndIsIdempotent`（重跑行数/哈希不变） |
 | 写端点未接线（无 `DATABASE_URL`） | 请求打到一个不会落库的进程 | 503 `dependency_unavailable`（用例 `TestIngestPointsUnwiredFailsClosed`），与读面同一档 fail-closed |
+| 挂载配置点了没注册的模块 / 模块名与 adapter 不符 | 链里少一个门却看不出来 | 启动期 `ErrModuleNotRegistered` / `ErrModuleInvalid`（用例 `TestMount_RejectsUnknownModuleNames` / `TestMount_RejectsBrokenFactories`）；`DATA_SOURCES` 非空时未列出的模块被 `SetEnabled(false)`（用例 `TestMount_OrderDisablesUnlistedModules`） |
 
 ## 4. 不变量（可被测试钉住的）
 
@@ -190,6 +198,7 @@ ExportPackage {
 12. **`data_version` 由内容派生**（§2「数据版本」）：同批数据两次 resolve 同值，改一行 / 改票池必变，且与时钟无关（用例 `TestDataVersion_StableAcrossResolves` / `TestDataVersion_ChangesOnRowEdit` / `TestDataVersion_ChangesOnUniverseEdit` / `TestDataVersion_NotTimeDerived`）。
 13. **导出包是 PIT 且不可变**（§2「只读研究快照导出」）：身份复用六分量 + `as_of`，每行带 `visible_at`；未来行导出失败而非静默丢弃；同 `export_id` 同字节幂等、异字节必须响亮失败（用例 `TestSnapshotExport_*`）。
 14. **身份对拍**（§2「dataset 身份对拍」）：`metadata.adjustment_basis` 与 `metadata.calendar_hash` 就是进 `dataset_snapshot_hash` 的两个分量，core 只搬运；resolve 回显可独立复算出逐字节相等的 hash（用例 `TestDatasetHashParity_ResolveEchoIsIdentityInput`）。
+15. **新增数据源不改核心**（§2「启动期：数据源挂载」，ADR-0013）：一个源 = 一个 `SourceModule`（自实现 9 方法面 + 声明）+ 配置挂载；兜底链、闸门、ETL、去重、写面与装配逻辑不变（用例 `TestMount_NewSourceConnectsWithoutCoreChanges` / `TestMockfeed_PointsFlowThroughTheSharedPipeline`）。
 
 ## 5. 与契约文档的关系
 

@@ -210,7 +210,11 @@ func TestComposeRootWiresTheWriteFace(t *testing.T) {
 		// 复权基准账本（ADR-0011）：漏了它日线取数会因「账本未装配」响亮失败。
 		"store.NewAdjustBaselineStore(store.PoolBaselineDB(pool), opts)",
 		"tushareClient.Baselines = baselines",
-		"assembly.Registry(transports)",
+		"assembly.Mount(transports, mountConfig)",
+		// 数据源挂载边界（ADR-0013）：漏了登记，外部模块永远不会被装上；
+		// 漏了配置解析，`DATA_SOURCES` 静默失效（配了却还是默认顺序）。
+		"sources.Register()",
+		"ingest.ParseMountConfig(os.Environ())",
 		"assembly.New(registry, writer, nil)",
 		// 传输多门（QT-40）：东财无凭证恒装配；Alpha Vantage 从环境变量取 key。
 		"Eastmoney:       ingest.NewEastmoneyClient()",

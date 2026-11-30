@@ -13,7 +13,7 @@ verified-by: 2026-11-30 文档复核（新增 v2 目标指针 / 目标增量节�
 ## 2. 分层
 
 ```
-connector（12 个，可增）
+connector / 数据源模块（内置 12 + 外部模块，按配置挂载）
       ↓  字段映射 + 声明 TimeSemantics/FrequencySpec
 Normalizer + ValidatePoints + Deduplicate
       ↓  UnifiedDataPoint（含 visible_at）
@@ -34,7 +34,7 @@ core / analytics / strategy / agent
 
 | 限界上下文 | 领域语言（该上下文自己的词，不许借别的上下文的词） | 变化原因 | 目标包 | 今天的代码在哪（core） |
 |---|---|---|---|---|
-| 采集 Ingestion | `DataSource` / `Quota` / `RawPayload` / `content_hash` | 外部 API 变（tushare 改字段、东财反爬） | `internal/ingest` | **本仓**：`internal/ingest`（`declarations_*.go` + `adapter.go` 9 方法面）+ `internal/transport/tushare`；core `pkg/data` 已于 `a96d836`（2026-11-08）删除 |
+| 采集 Ingestion | `DataSource` / `Quota` / `RawPayload` / `content_hash` | 外部 API 变（tushare 改字段、东财反爬） | `internal/ingest` | **本仓**：`internal/ingest`（`declarations_*.go` + `adapter.go` 9 方法面 + `module.go` 挂载面）+ `internal/transport/tushare`；core `pkg/data` 已于 `a96d836`（2026-11-08）删除 |
 | 规范化 Normalization | `TradingCalendar` / `CorporateAction` / `PITAlignment` / `Board` | 数据口径变 | `internal/normalize` | **本仓**：`internal/normalize`（`Aggregate` / `VisibleAsOf`）+ `internal/ingest`（`ETLPipeline` / `ValidatePoints` / `GatePoints` / `Deduplicate`）；core `pkg/data/source/etl.go` 已删 |
 | 供给 Serving | `Provider` / `OHLCV` / `Quote` / **`SeriesSpec`** | 消费者需求变 | `internal/serving` | **本仓**：`internal/serving`（`Resolve` / `Snapshot` / `export.go` 只读快照导出 / `legacy.go` 兼容端口）+ `internal/httpapi` 的读 handlers；core `pkg/marketdata` 只剩 HTTP 客户端 |
 | 派生 Derived | `Factor` / `ICEntry` / `ZScore` | 因子定义变 | **不迁入本仓**（ADR-037：owner=core，消费点按需求值） | core：`pkg/storage/cache.go`（`factor_returns` / `ic_analysis` 的写；`factor_cache` 已于 Migration 066 删表）+ `pkg/backtest/cache/factor_cache.go` + `pkg/mining`（**仍在 core**，因子读面不在本仓；`pkg/data/factor*.go` 已随 `a96d836` 删除） |
@@ -60,6 +60,7 @@ core / analytics / strategy / agent
 | 层 | 职责 | 不该做什么 |
 |---|---|---|
 | connector | 对接源、字段映射、声明语义 | 不做归一化（那是共享函数的事） |
+| 数据源挂载面（ADR-0013） | `SourceModule` 注册 + `Mount` 按 `DATA_SOURCES` 决定链顺序与启停；新源只加包与配置 | 不改链 / 闸门 / ETL / 写面；不给未验证的源发「已支持」表述（见 `DATA-TRANSPORT-MULTI`） |
 | Normalizer | 统一成协议类型 | 不做业务聚合 |
 | 参考数据同步 | 参照表 upsert（`stocks` / `trading_calendar`），旁路点位闸门（ADR-0008） | 不写 A 集点位、不做 PIT 判定 |
 | 存储 | 真相源 | 不对外 |

@@ -1,8 +1,12 @@
 package ingest
 
-import "github.com/ruoxizhnya/tellurion-contracts/dataprotocol"
+import (
+	"sort"
 
-// 本文件是 12 个 connector 的**唯一装配面**，取代过渡期的 `Catalog()`
+	"github.com/ruoxizhnya/tellurion-contracts/dataprotocol"
+)
+
+// 本文件是 12 个**内置** connector 的装配面，取代过渡期的 `Catalog()`
 // 声明清单（`docs/TASKS.md` QT-40 已登记的「catalog 是过渡期双真相」）。
 //
 // 为什么删得掉：每条声明现在由 connector 自己的 `Declarations()` 提供
@@ -12,6 +16,11 @@ import "github.com/ruoxizhnya/tellurion-contracts/dataprotocol"
 // 传输由调用方注入：本仓不持有 HTTP/SDK 客户端（那是 core 的搬迁尾巴），
 // 因此装配参数用 `Transports` 显式列出，nil 表示该门以 disabled 注册
 // （取数时跳过，启动不失败）。
+//
+// 2026-12-01 起（ADR-0013）：这 12 个 connector 只是**内置模块**的一份清单，
+// 与外部模块走同一个挂载面（`SourceModule` / `Mount`）。新增数据源不需要
+// 改本文件——注册一个模块并在 `DATA_SOURCES` 里挂载即可；本文件只在
+// 「新增内置 connector」（随二进制发布、无外部配置的一等源）时才动。
 
 // Wire data type 取值（契约单源：`tellurion-contracts:dataprotocol`，QT-40 X1a）。
 //
@@ -47,46 +56,80 @@ type Transports struct {
 	AlphaVantageKey string
 }
 
-// Connectors 返回 12 个 connector（每次调用返回新实例，防调用方改动内部状态）。
+// builtinSpec 是内置 connector 的构造说明。
+//
+// 它是本文件唯一的一份「内置清单」：`Connectors` / `ConnectorNames` /
+// `builtinModules` 全部从它派生，避免模块表与构造表写成两份。
+type builtinSpec struct {
+	name string
+	new  func(Transports) DataSourceAdapter
+}
+
+func builtinSpecs() []builtinSpec {
+	return []builtinSpec{
+		{"tushare", func(t Transports) DataSourceAdapter { return NewTushareAdapter(t.Tushare) }},
+		{"tushare_macro", func(t Transports) DataSourceAdapter { return NewTushareMacroAdapter(t.Tushare) }},
+		{"tushare_moneyflow", func(t Transports) DataSourceAdapter { return NewTushareMoneyflowAdapter(t.Tushare) }},
+		{"tushare_daily_basic", func(t Transports) DataSourceAdapter { return NewTushareDailyBasicAdapter(t.Tushare) }},
+		{"mootdx", func(t Transports) DataSourceAdapter { return NewMootdxAdapter(t.Mootdx) }},
+		{"eastmoney", func(t Transports) DataSourceAdapter { return NewEastmoneyAdapter(t.Eastmoney) }},
+		{"eastmoney_sectors", func(t Transports) DataSourceAdapter { return NewEastmoneySectorsAdapter(t.Eastmoney) }},
+		{"eastmoney_toplist", func(t Transports) DataSourceAdapter { return NewEastmoneyTopListAdapter(t.Eastmoney) }},
+		{"juchao", func(Transports) DataSourceAdapter { return NewJuchaoAdapter() }},
+		{"xueqiu", func(Transports) DataSourceAdapter { return NewXueqiuAdapter() }},
+		{"alpha_vantage", func(t Transports) DataSourceAdapter { return NewAlphaVantageAdapter(t.AlphaVantageKey) }},
+		{"yahoo_finance", func(Transports) DataSourceAdapter { return NewYahooFinanceAdapter() }},
+	}
+}
+
+// Connectors 返回 12 个内置 connector（每次调用返回新实例，防调用方改动内部状态）。
 //
 // 顺序即登记顺序；`Registry.Names()` 会按名字排序，因此这里的顺序只影响日志。
 func Connectors(t Transports) []DataSourceAdapter {
-	return []DataSourceAdapter{
-		NewTushareAdapter(t.Tushare),
-		NewTushareMacroAdapter(t.Tushare),
-		NewTushareMoneyflowAdapter(t.Tushare),
-		NewTushareDailyBasicAdapter(t.Tushare),
-		NewMootdxAdapter(t.Mootdx),
-		NewEastmoneyAdapter(t.Eastmoney),
-		NewEastmoneySectorsAdapter(t.Eastmoney),
-		NewEastmoneyTopListAdapter(t.Eastmoney),
-		NewJuchaoAdapter(),
-		NewXueqiuAdapter(),
-		NewAlphaVantageAdapter(t.AlphaVantageKey),
-		NewYahooFinanceAdapter(),
+	specs := builtinSpecs()
+	out := make([]DataSourceAdapter, 0, len(specs))
+	for _, s := range specs {
+		out = append(out, s.new(t))
 	}
+	return out
 }
 
-// ConnectorNames 返回 12 个 connector 的稳定名字（跨仓契约，改名会静默改变注册面）。
+// ConnectorNames 返回 12 个内置 connector 的稳定名字（跨仓契约，改名会静默改变注册面）。
 func ConnectorNames() []string {
-	return []string{
-		"tushare",
-		"tushare_macro",
-		"tushare_moneyflow",
-		"tushare_daily_basic",
-		"mootdx",
-		"eastmoney",
-		"eastmoney_sectors",
-		"eastmoney_toplist",
-		"juchao",
-		"xueqiu",
-		"alpha_vantage",
-		"yahoo_finance",
+	specs := builtinSpecs()
+	out := make([]string, 0, len(specs))
+	for _, s := range specs {
+		out = append(out, s.name)
 	}
+	sort.Strings(out)
+	return out
 }
 
-// RegisterConnectors 把 12 个 connector 装进注册表（任一被拒即返回错误，
+// builtinModules 把 12 个内置 connector 表达成挂载面的模块。
+//
+// 内置模块的工厂**不读** `MountSettings`：它们的传输由装配方经 `Transports`
+// 预建（`*tushare.Client` 的 token / 复权基准账本都在装配处注入，见
+// `cmd/dataservice`）。外部模块才从配置里取自己的端点与开关。
+func builtinModules() []SourceModule {
+	specs := builtinSpecs()
+	out := make([]SourceModule, 0, len(specs))
+	for _, spec := range specs {
+		constructor := spec.new
+		out = append(out, SourceModule{
+			Name: spec.name,
+			Factory: func(c MountContext) (DataSourceAdapter, error) {
+				return constructor(c.Transports), nil
+			},
+		})
+	}
+	return out
+}
+
+// RegisterConnectors 把 12 个内置 connector 装进注册表（任一被拒即返回错误，
 // 不跳过——漏声明的源必须让进程起不来，而不是静默少一个门）。
+//
+// 它是「只要声明面」的入口（`assembly.DeclarationsRegistry` 与注册门测试）；
+// 生产装配走 `Mount`，同时容纳外部模块与配置化优先级。
 func RegisterConnectors(reg *Registry, t Transports) error {
 	for _, c := range Connectors(t) {
 		if err := reg.Register(c); err != nil {

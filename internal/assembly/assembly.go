@@ -134,6 +134,16 @@ func Registry(transports ingest.Transports) (*ingest.Registry, error) {
 	return reg, nil
 }
 
+// Mount 用挂载计划装出**生产**注册表：12 个内置 connector + 所有已注册的
+// 外部数据源模块，链顺序与启停由计划决定（ADR-0013）。
+//
+// 与 `Registry` 的分工：那条只装声明面（写端点与注册门测试用，12 个门固定）；
+// 这条是作业面，新数据源经 `ingest.RegisterModule` + `DATA_SOURCES` 接入，
+// 不需要改这里、`ingest` 的链/闸门/ETL，也不需要改 `cmd/dataservice` 的装配。
+func Mount(transports ingest.Transports, cfg ingest.MountConfig) (*ingest.Registry, error) {
+	return ingest.Mount(transports, cfg)
+}
+
 // Write 执行一次投点写入。步骤与 `ingest.ETLPipeline.Process` 的取数之后
 // 那半逐字同序（声明门 → 归一 → 校验 → 闸门 → 去重 → 写面），任何一步
 // 失败都是**整批拒收且不触达 store**。
