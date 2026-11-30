@@ -30,7 +30,7 @@ verified-by: 2026-11-30 五条 ⏸ 重开条件逐条复核（`DATA-TRANSPORT-MU
 - **⑤ 验收**：每门有独立可复现的真取数记录与失败语义。
 - **⑥ 边界**：传输实现与装配；数据源授权与凭据归运维。
 - **重开条件**：Tushare 之外出现明确的第二数据源需求（容灾 / 字段互补 / 额度）。
-- **最近复核（2026-11-30）：不成立**。11 个仓台账里没有任何「第二数据源」需求条目；数据面仍只装配 tushare 一个 Transport（`internal/assembly/assembly.go:122` 的 `Registry(ingest.Transports{})` 只接空 Transport 集），`TUSHARE_TOKEN` 仍是唯一取数门。Juchao/Xueqiu/Yahoo 三条未验收腿保持未验收状态，不新开。
+- **最近复核（2026-11-30）：不成立**。生产装配确实已有多门——`cmd/dataservice/main.go:325-334` 里东财恒装配、有 `TUSHARE_TOKEN` 才装 Tushare，Juchao/Xueqiu/Yahoo 由 connector 默认端点恒启用；但**多门路由与验收仍未定**，且重开所需的「第二数据源需求」在 11 个仓台账里**没有任何条目**（无容灾 / 字段互补 / 额度的实际诉求）。⇒ 维持 ⏸：问题不在「有没有第二门」，而在「没有需求锚点去验收它」。
 
 ### DATA-MOOTDX · Mootdx 传输 [P2] ⏸
 
@@ -41,13 +41,13 @@ verified-by: 2026-11-30 五条 ⏸ 重开条件逐条复核（`DATA-TRANSPORT-MU
 - **⑤ 验收**：真连一次取数成功 + 断连失败语义。
 - **⑥ 边界**：传输实现；多门路由策略另行决定。
 - **重开条件**：拿到可用的 TDX 数据源与授权。
-- **最近复核（2026-11-30）：不成立**。`internal/transport`、`internal/assembly` 里 `mootdx` 命中数为 **0**（从未实现），也无可用的 TDX 端点/授权落在仓内任何配置或文档；没有数据源就没有可验收的传输腿。
+- **最近复核（2026-11-30）：不成立**。**adapter 侧骨架在**（`internal/ingest/mootdx_adapter.go` 的 `MootdxTransport` 接口、`declarations_mootdx.go` 的声明、`connectors.go:43` 的字段），但**没有具体实现、也从不装配**——`cmd/dataservice/main.go:325-334` 只填 `Eastmoney` / `AlphaVantageKey` / `Tushare`，`Transports.Mootdx` 恒为 nil。⇒ 缺的是「可用的 TDX 数据源与授权」，不是代码接线。
 
 ### DATA-DIVIDENDS · `dividends` 零写者 [P3] ⏸
 
 - **② 上下文**：表在 schema 内但无 writer（`docs/db-schema.md` §9 零写者清单）。
 - **重开条件**：出现分红/送转的消费方（复权因子或回测现金流）。
-- **最近复核（2026-11-30）：不成立，且写者面又少了一个**。仍零写者零读方（`internal/store/write.go` 无 dividends 写点；§9.2 同结论）。**新发现**：`docs/db-schema.md` §7 记的「core 过渡补写者」`tellurion:pkg/storage/cache.go:280`（`SaveDividendBatch`）已随数据面退役**删除**（`git grep SaveDividendBatch` 在 core 为 0 命中）——所以不是「等收编过渡写者」，而是**全仓今天没有任何写者**。重开仍等消费方出现。
+- **最近复核（2026-11-30）：不成立，且写者面又少了一个**。本仓仍零写者零读方（`internal/store/write.go` 无 dividends 写点；§9.2 同结论）。**新发现**：`docs/db-schema.md` §7 记的「core 过渡补写者」`tellurion:pkg/storage/cache.go:280`（`SaveDividendBatch`）已随数据面退役**删除**（core 全仓 `SaveDividendBatch` 0 命中）——所以不是「等收编过渡写者」，而是今天**没有任何写者**。重开仍等消费方出现。
 - **④ 约束**：不为了「填表」而写无消费者的数据。
 
 ### DATA-SPLITS · `splits` 零写者 [P3] ⏸
@@ -60,7 +60,7 @@ verified-by: 2026-11-30 五条 ⏸ 重开条件逐条复核（`DATA-TRANSPORT-MU
 
 - **② 上下文**：表在 schema 内但无 writer；原 `pkg/marketdata` 的有库用例依赖它，已由 `tellurion` 侧形状镜像夹具替代。
 - **重开条件**：出现市场宽度/情绪类指标需求。
-- **最近复核（2026-11-30）：不成立，前提也需订正**。`writeExcludedTypes`（`internal/store/write.go:245`）仍把 B 集挡在写面外；**新发现**：`docs/db-schema.md` §7 记的补写者候选「core 的 `daily_basic` 同步腿」已随数据面退役消失——`tellurion:pkg/storage/market_activity.go` 文件**已不存在**（`Test-Path` = false）⇒ 今天全仓零写者零读方。v2 目标里的「按 S3 加日频宽度」也未触发（S3 未启动）。重开仍等指标需求。
+- **最近复核（2026-11-30）：不成立，前提需两处订正**。① `writeExcludedTypes`（`internal/store/write.go:245`）仍把 B 集挡在写面外 ⇒ **本仓零写者**；② `docs/db-schema.md` §7 记的补写者候选「core 的 `daily_basic` 同步腿」已随数据面退役消失（`tellurion:pkg/storage/market_activity.go` 文件不存在，`Test-Path` = false）；③ **但「零读方」不准确**：core 表达式面已有读口——`tellurion:pkg/strategy/expression/data_provider.go:49-53` 把 `turnover_rate` / `turnover_rate_f` / `volume_ratio` 列为可用活跃度字段，`activity` 为 nil 时用即明确报错。⇒ 缺口是「**写者 + 取数腿**」，不是「有没有需求声明」；重开仍需真实指标需求（今日各仓台账无此需求，v2 目标的「按 S3 加日频宽度」也未触发）。
 
 #### 2026-11-30 v2.0 门禁：本仓不新立单（附理由）
 
