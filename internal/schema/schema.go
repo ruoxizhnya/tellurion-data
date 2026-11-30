@@ -58,6 +58,7 @@ func TableNames() []string {
 		"market.news",
 		"market.ohlcv_daily_qfq",
 		"market.ohlcv_minute",
+		"market.overnight_indicators",
 		"market.realtime_quote",
 		"market.sectors",
 		"market.share_pledge",

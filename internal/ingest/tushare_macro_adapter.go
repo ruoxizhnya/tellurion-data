@@ -63,6 +63,11 @@ func (a *TushareMacroAdapter) Schema(dataType string) (DataSchema, error) {
 			{Name: "unit", Type: "string", Required: false},
 			{Name: "source", Type: "string", Required: true},
 			{Name: "as_of", Type: "datetime", Required: true},
+			// D-20（I-V32.P1）隔夜指标的标准编码（usd_cnh / us10y / a50 / vix，
+			// 见 overnight.go）。可选：普通宏观序列留空。与既有 `indicator`
+			// 字段并存不替代——前者是上游指标名，后者是落
+			// market.overnight_indicators 的稳定词表。
+			{Name: "indicator_code", Type: "string", Required: false},
 		},
 	}, nil
 }

@@ -457,5 +457,28 @@ func MarketStatements() []string {
 			UNIQUE (ts_code, trade_date, source)
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_etf_shares_date ON market.etf_shares (trade_date DESC)`,
+
+		// 隔夜指标（D-20 / `I-V32.P1`）：USD/CNH、US10Y、A50、VIX 四码，按
+		// (指标, 交易日, 源) 唯一。`source` 参与身份——同一指标跨源差异不做
+		// 后者覆盖前者。
+		//
+		// 盘前可见性**不在这张表上判**：海外指标的 ingest_time 不是盘前可见
+		// 时刻（ADR-049 D5），可见性口径在 `internal/ingest/overnight.go` 的
+		// 三态判定里，海外一律「未覆盖」，不换算成 true/false。
+		`CREATE TABLE IF NOT EXISTS market.overnight_indicators (
+			id             BIGSERIAL PRIMARY KEY,
+			indicator_code VARCHAR(32) NOT NULL,
+			trade_date     DATE NOT NULL,
+			value          DOUBLE PRECISION,
+			unit           VARCHAR(32),
+			source         VARCHAR(32) NOT NULL,
+			ingest_time    TIMESTAMPTZ DEFAULT NOW(),
+			data_version   INT DEFAULT 1,
+			CONSTRAINT ck_overnight_indicator_code CHECK (
+				indicator_code IN ('usd_cnh', 'us10y', 'a50', 'vix')
+			),
+			UNIQUE (indicator_code, trade_date, source)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_overnight_indicators_date ON market.overnight_indicators (trade_date DESC)`,
 	}, contractStatements()...)
 }

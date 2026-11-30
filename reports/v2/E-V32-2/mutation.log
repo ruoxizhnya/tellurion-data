@@ -1,0 +1,37 @@
+# E-V32-2 · mutation.log（D-20 隔夜指标源）
+
+- 判据命令：`go test ./internal/ingest -run TestOvernightSource -count=1`
+- 执行日：2026-12-01
+- 执行树：`c:\Users\ruoxi\Workspace\tellurion-data` 工作区
+
+## 破坏：把「海外指标盘前未覆盖」改成「可见」（违反 ADR-049 D5）
+
+改法：`internal/ingest/overnight.go` 的 `PremarketVisibility` 中海外分支
+`return PremarketStateNotCovered, nil` → `return PremarketStateVisible, nil`
+——即把「未覆盖」偷换成「已验证可见」，正是 ADR-049 D5 禁止的那种口径。
+
+```
+sha256 overnight.go（改前）  : af6c3c7d98fc21c1e70848e2e9cb8330a2224368daaeb1130b0ccc28fb3428f1
+sha256 overnight.go（改坏）  : c643fa6d904cf39cdf74157b61875de708d759ae405b22d5a64d108116287fa1
+--- FAIL: TestOvernightSource (0.00s)
+    --- FAIL: TestOvernightSource/overseas_indicators_are_not_covered_premarket_never_true_or_false (0.00s)
+        overnight_test.go:52: expected: "未覆盖" / actual: "可见"
+        Messages: usd_cnh 是海外指标：盘前只能「未覆盖」（ADR-049 D5 不许拿 ingest_time 当盘前可见）
+FAIL
+FAIL	tellurion-data/internal/ingest	0.057s
+exit code : 1
+```
+
+还原后：
+
+```
+sha256 overnight.go（还原）  : af6c3c7d98fc21c1e70848e2e9cb8330a2224368daaeb1130b0ccc28fb3428f1
+ok  	tellurion-data/internal/ingest	0.055s
+exit code : 0
+```
+
+改前/还原两处 SHA256 相同 ⇒ `overnight.go` 与改坏前**逐字节一致**（byte-identical）。
+
+## 结论
+
+把「未覆盖」放行成「可见」必须红，且失败信息直指被违反的 ADR 条款；还原后复跑 exit 0。

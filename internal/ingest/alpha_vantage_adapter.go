@@ -62,6 +62,9 @@ func (a *AlphaVantageAdapter) Schema(dataType string) (DataSchema, error) {
 				{Name: "close", Type: "float", Required: true, Unit: "usd"},
 				{Name: "volume", Type: "float", Required: false},
 				{Name: "adj_close", Type: "float", Required: false, Unit: "usd"},
+				// D-20（I-V32.P1）隔夜指标编码（usd_cnh / us10y / a50 / vix，
+				// 见 overnight.go）。可选：普通行情留空。
+				{Name: "indicator_code", Type: "string", Required: false},
 			},
 		}, nil
 	}

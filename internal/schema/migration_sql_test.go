@@ -43,6 +43,9 @@ var newTablesAllowlist = []string{
 	"market.share_pledge",
 	// market.etf_shares：同上，ETF 份额表。三张同批建在 market，均不经 public。
 	"market.etf_shares",
+	// market.overnight_indicators：2026-12-01 D-20（I-V32.P1）的隔夜指标表，
+	// 建表即在 market；写进 down.sql 会让回滚把指标搬回 public。
+	"market.overnight_indicators",
 }
 
 // migrationScriptNames 是必须与 TableNames() 对账的三份 X1d 脚本。
