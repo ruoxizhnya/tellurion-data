@@ -11,6 +11,7 @@ package store_test
 
 import (
 	"context"
+	"math"
 	"testing"
 	"time"
 
@@ -198,12 +199,14 @@ func TestReferenceWriter_PG_AdvanceIndexConstituentsDerivesIntervals(t *testing.
 	assert.Equal(t, 3, total, "replaying the same snapshot must not append rows")
 }
 
-// 库层的结构性事实（ADR-0015）：`weight` 非正由 CHECK 拦住，不靠写面自觉。
+// 库层的结构性事实（ADR-0015）：`weight` 只允许 NULL 或正有限值，不靠写面自觉。
 //
-// 判据是**绕过 Go 写面、直接 SQL 插 0** 必须被库拒（SQLSTATE 23514 =
+// 判据是**绕过 Go 写面、直接 SQL 插非法值**必须被库拒（SQLSTATE 23514 =
 // check_violation，且约束名可定位），而 `NULL`（源端未披露）与正值必须能写。
-// 把 `ck_index_constituents_weight` 从 DDL / 回填里删掉，本用例立刻红。
-func TestReferenceWriter_PG_DatabaseRejectsNonPositiveWeight(t *testing.T) {
+// 非法值包含 `NaN` / `±Inf`：Postgres 的 float8 排序把 NaN 当作大于一切非 NaN 值，
+// 少了谓词里的 `<> 'NaN'` 它们会静默进库。把 `ck_index_constituents_weight`
+// 从 DDL / 回填里删掉或弱化，本用例立刻红。
+func TestReferenceWriter_PG_DatabaseRejectsInvalidWeight(t *testing.T) {
 	pool := pgPool(t)
 	scratch := scratchSchema(t, pool)
 	ctx := context.Background()
@@ -222,12 +225,12 @@ func TestReferenceWriter_PG_DatabaseRejectsNonPositiveWeight(t *testing.T) {
 	_, err = pool.Exec(ctx, insert, "000300.SH", "600000.SH", "2021-01-29", 3.1)
 	require.NoError(t, err, "正权重必须合法")
 
-	for _, bad := range []float64{0, -1.5} {
+	for _, bad := range []float64{0, -1.5, math.NaN(), math.Inf(1), math.Inf(-1)} {
 		_, err := pool.Exec(ctx, insert, "000300.SH", "000001.SZ", "2021-01-29", bad)
 		require.Error(t, err, "weight=%v 必须被库拒（读面不许替它兜底）", bad)
 		var pgErr *pgconn.PgError
 		require.ErrorAs(t, err, &pgErr)
-		assert.Equal(t, "23514", pgErr.Code, "必须是 check_violation，不是连接/权限错误")
+		assert.Equal(t, "23514", pgErr.Code, "weight=%v 必须是 check_violation，不是连接/权限错误", bad)
 		assert.Equal(t, "ck_index_constituents_weight", pgErr.ConstraintName, "约束名要能定位到 ADR-0015")
 	}
 

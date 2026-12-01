@@ -34,9 +34,9 @@ const indexWeightRowCap = 7000
 // Tushare 都返回空集，静默写 0 行会让作业显示成功而票池永远为空。
 //
 // 权重按「可缺失」归一（ADR-0015）：源端没给（缺列 / 空单元格 / 无法解析）
-// ⇒ `Weight == nil`（本仓不替源端编 0）；源端给出数值 0 ⇒ `&0`，由写面拒收
-// 并报明原因——0 权重在本仓没有合法观测语义，静默折成 NULL 会把「源端给了 0」
-// 这个事实抹掉（那是本轮一直在杀的「边界静默改写」）。
+// ⇒ `Weight == nil`（本仓不替源端编 0）；源端给出数值（含 0、负值、NaN/±Inf）
+// ⇒ 原样下传，由写面拒收并报明原因——静默折成 NULL 会把「源端给了 0」或
+// 「源端给了脏值」这两个事实抹掉（那是本轮一直在杀的「边界静默改写」）。
 func (c *Client) FetchIndexConstituents(ctx context.Context, indexCode string, start, end time.Time) (ingest.IndexWeightSnapshot, error) {
 	resp, err := c.fetchIndexWeightWindow(ctx, indexCode, start, end)
 	if err != nil {
@@ -175,10 +175,26 @@ func normalizeIndexWeightRows(resp *response) ([]ingest.ConstituentInterval, int
 		out = append(out, ingest.ConstituentInterval{
 			Symbol: symbol,
 			InDate: d,
-			Weight: fieldFloatPtr(item, weightIdx),
+			Weight: indexWeightPtr(item, weightIdx),
 		})
 	}
 	return out, skipped
+}
+
+// indexWeightPtr 归一 `weight` 单元格，只区分「有没有值」与「值是什么」：
+//
+//	缺列 / 空单元格 / 不可解析（N/A、--、13,42）⇒ nil（源端没披露）
+//	NaN / ±Inf                                  ⇒ 原样下传（源端脏值）
+//	有限数值                                     ⇒ 原值（含 0 / 负值，交给写面判）
+//
+// 非有限不能折成 `nil`：那会把「源端给了 NaN」改写成「未披露」，下游再也分不开
+// （ADR-0015）。写面对非有限值是拒收 + 说明是哪一行，所以这里必须让它活着到写面。
+func indexWeightPtr(item []any, idx int) *float64 {
+	f, ok := tushareFloatRaw(item, idx)
+	if !ok {
+		return nil
+	}
+	return &f
 }
 
 // latestSnapshot 只留 `in_date` 最大的一期，装成快照形状。

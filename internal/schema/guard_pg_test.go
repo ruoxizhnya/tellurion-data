@@ -85,14 +85,16 @@ func TestApplyGuardedConstraints_BackfillsIndexWeightCheck(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, exists, "权重 CHECK 应被补上")
 
-	// 补上之后：0 被库拒（23514），NULL 仍可写。
-	_, err = pool.Exec(context.Background(),
-		"INSERT INTO "+table+" (index_code, symbol, in_date, weight) VALUES ('000300.SH','000001.SZ','2021-01-29',0)")
-	require.Error(t, err, "补上约束后 0 权重必须被库拒")
-	var pgErr *pgconn.PgError
-	require.ErrorAs(t, err, &pgErr)
-	assert.Equal(t, "23514", pgErr.Code)
-	assert.Equal(t, constraint.Name, pgErr.ConstraintName)
+	// 补上之后：0 与非有限值被库拒（23514），NULL 仍可写。
+	for _, bad := range []string{"0", "'NaN'::float8", "'Infinity'::float8", "'-Infinity'::float8"} {
+		_, err = pool.Exec(context.Background(),
+			"INSERT INTO "+table+" (index_code, symbol, in_date, weight) VALUES ('000300.SH','000001.SZ','2021-01-29',"+bad+")")
+		require.Error(t, err, "补上约束后 weight=%s 必须被库拒", bad)
+		var pgErr *pgconn.PgError
+		require.ErrorAs(t, err, &pgErr)
+		assert.Equal(t, "23514", pgErr.Code, "weight=%s", bad)
+		assert.Equal(t, constraint.Name, pgErr.ConstraintName)
+	}
 
 	_, err = pool.Exec(context.Background(),
 		"INSERT INTO "+table+" (index_code, symbol, in_date, weight) VALUES ('000300.SH','600036.SH','2021-01-29',NULL)")
@@ -127,7 +129,9 @@ func weightConstraint(table string) schema.GuardedConstraint {
 		Table:  table,
 		Column: "weight",
 		Name:   "ck_index_constituents_weight",
-		Check:  "weight IS NULL OR weight > 0",
+		Check: "weight IS NULL OR (weight > 0" +
+			" AND weight <> 'NaN'::float8" +
+			" AND weight < 'Infinity'::float8)",
 	}
 }
 

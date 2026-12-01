@@ -11,11 +11,18 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// 权重非正必须是**库级**约束（ADR-0015）：新库靠 `CREATE TABLE` 里的具名 CHECK，
-// 既有库靠 `GuardedConstraints()` 回填。两处任一缺失 ⇒ 本用例红。
+// 权重的合法域必须是**库级**约束（ADR-0015）：只允许 NULL 或正有限值。
+// 新库靠 `CREATE TABLE` 里的具名 CHECK，既有库靠 `GuardedConstraints()` 回填；
+// 两处任一缺失、或谓词漏掉 NaN/±Inf 的任一条 ⇒ 本用例红。
 //
 // 为什么必须两处：`CREATE TABLE IF NOT EXISTS` 不会回改既有表，只写建表定义等于
 // 新库有、老库没有；只写回填等于新库要等启动期才补上（且不幂等的地方会漏）。
+// 为什么必须显式挡 NaN：Postgres 的 float8 排序把 NaN 当作大于一切非 NaN 值，
+// `weight > 0` 对它为真——少一个 `<> 'NaN'` 就是「NaN 能进库」。
+const indexWeightCheck = "weight IS NULL OR (weight > 0" +
+	" AND weight <> 'NaN'::float8" +
+	" AND weight < 'Infinity'::float8)"
+
 func TestGuardedConstraints_RegisterIndexWeightCheck(t *testing.T) {
 	entries := GuardedConstraints()
 	var entry *GuardedConstraint
@@ -27,18 +34,24 @@ func TestGuardedConstraints_RegisterIndexWeightCheck(t *testing.T) {
 	}
 	require.NotNil(t, entry, "index_constituents.weight 必须登记在回填清单里")
 	assert.Equal(t, "ck_index_constituents_weight", entry.Name)
-	assert.Equal(t, "weight IS NULL OR weight > 0", entry.Check, "区间断言走 Check，不走白名单")
+	assert.Equal(t, indexWeightCheck, entry.Check, "区间断言走 Check，不走白名单")
 	assert.Empty(t, entry.Allowed, "Allowed 与 Check 二选一")
 	assert.False(t, entry.NotNull, "NULL = 源端未披露，必须可空")
 
+	// 建表定义里的同一条约束（文本跨行，所以按片段断言而不是整串）。
 	var inDDL bool
 	for _, s := range Statements() {
-		if strings.Contains(s, "CREATE TABLE IF NOT EXISTS market.index_constituents") &&
-			strings.Contains(s, "CONSTRAINT ck_index_constituents_weight CHECK (weight IS NULL OR weight > 0)") {
+		if !strings.Contains(s, "CREATE TABLE IF NOT EXISTS market.index_constituents") {
+			continue
+		}
+		if strings.Contains(s, "ck_index_constituents_weight") &&
+			strings.Contains(s, "weight IS NULL OR (weight > 0") &&
+			strings.Contains(s, "weight <> 'NaN'::float8") &&
+			strings.Contains(s, "weight < 'Infinity'::float8") {
 			inDDL = true
 		}
 	}
-	assert.True(t, inDDL, "建表定义里必须有同一条具名 CHECK（新库不等启动期）")
+	assert.True(t, inDDL, "建表定义里必须有同一条具名 CHECK（新库不等启动期），且含 NaN/Inf 两条断言")
 }
 
 // A 集必须**恰好**是这 12 张：多一张 = 把 C 集偷放进门里；少一张 = 门有洞。

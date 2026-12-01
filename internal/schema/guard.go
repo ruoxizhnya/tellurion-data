@@ -58,14 +58,19 @@ func GuardedConstraints() []GuardedConstraint {
 			NotNull: true,
 		},
 		{
-			// ADR-0015：写面拒收 0 权重只是应用层纪律；这条 CHECK 让
-			// 「`weight` 列永不等于 0」成为**结构性事实**（手写 SQL / 第二个
-			// 写者同样被库拦住），读面 `COALESCE(weight, 0)` 的
+			// ADR-0015：写面拒收非正/非有限权重只是应用层纪律；这条 CHECK 让
+			// 「`weight` 只可能是正有限值或 NULL」成为**结构性事实**（手写 SQL /
+			// 第二个写者同样被库拦住），读面 `COALESCE(weight, 0)` 的
 			// 「0 ⇔ 未知」才立得住。NULL 合法（源端未披露）。
+			//
+			// `<> 'NaN'` 与 `< 'Infinity'` 不能省：Postgres 的 float8 排序把 NaN
+			// 当作大于一切非 NaN 值（`NaN > 0` 为真），只写 `weight > 0` 挡不住它。
 			Table:  marketSchema + ".index_constituents",
 			Column: "weight",
 			Name:   "ck_index_constituents_weight",
-			Check:  "weight IS NULL OR weight > 0",
+			Check: "weight IS NULL OR (weight > 0" +
+				" AND weight <> 'NaN'::float8" +
+				" AND weight < 'Infinity'::float8)",
 		},
 	}
 }

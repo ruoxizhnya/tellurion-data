@@ -8,6 +8,7 @@ package tushare
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -145,6 +146,36 @@ func TestFetchIndexConstituents_KeepsMissingWeightAsNil(t *testing.T) {
 		}
 		if len(snap.Rows) != 1 || snap.Rows[0].Weight == nil || *snap.Rows[0].Weight != 0 {
 			t.Fatalf("rows = %+v, want explicit 0（由写面拒收，传输层不替它折 nil）", snap.Rows)
+		}
+	})
+
+	// 非有限值是**源端脏数据**，不是「未披露」：必须原样下传，让写面拒收并报出
+	// 是哪一行；折成 nil 等于把「源端给了 NaN」洗成「源端没给」（ADR-0015）。
+	//
+	// 到达路径只能是**字符串单元格**：JSON 本身没有 NaN/Inf 字面量，但 Tushare
+	// 会用字符串回填异常值，而 `strconv.ParseFloat("NaN")` / `("Infinity")` 是
+	// 合法解析——这正是要挡的那条缝。
+	t.Run("NaN 与 ±Inf 原样下传，不许洗成 nil", func(t *testing.T) {
+		for name, bad := range map[string]string{
+			"NaN":  "NaN",
+			"+Inf": "Infinity",
+			"-Inf": "-Infinity",
+		} {
+			c, _ := indexWeightServer(t,
+				[]string{"index_code", "con_code", "trade_date", "weight"},
+				[][]any{{"000300.SH", "600519.SH", "20261031", bad}})
+
+			snap, err := c.FetchIndexConstituents(context.Background(), "000300.SH", start, end)
+			if err != nil {
+				t.Fatalf("%s: FetchIndexConstituents: %v", name, err)
+			}
+			if len(snap.Rows) != 1 || snap.Rows[0].Weight == nil {
+				t.Fatalf("%s: rows = %+v, want 原样下传（nil 会把脏值洗成未披露）", name, snap.Rows)
+			}
+			got := *snap.Rows[0].Weight
+			if !(math.IsNaN(got) || math.IsInf(got, 0)) {
+				t.Fatalf("%s: weight = %v, want 非有限值原样保留", name, got)
+			}
 		}
 	})
 }

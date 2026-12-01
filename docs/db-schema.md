@@ -403,11 +403,11 @@ session, sessionid, privatekey
 
 取数面：`tushare.Client.FetchIndexWeightSnapshots`（多期，按自然月分片）/ `FetchIndexConstituents`（窗口内最新一期）。DDL 在 `internal/schema/market.go`，`schema.TableNames()` 已登记。
 
-**权重三态（ADR-0015，2026-12-01）**：容忍只在 adapter——`index_weight` 缺列 / 空格子 ⇒ `nil`，显式数值 `0` ⇒ `&0` 原样下传；差分只「不覆盖未披露」、不折零；写面 `nil` 写 SQL `NULL`、`&0` 拒写（`store.ErrZeroIndexWeight`）。旧实现里写面 `nullIfZeroFloat` 的 `0 → NULL` 静默折叠已删除。
+**权重三态（ADR-0015，2026-12-01）**：容忍只在 adapter——`index_weight` 缺列 / 空格子 / 不可解析 ⇒ `nil`，数值（含 `0`、负值、以及字符串 `"NaN"` / `"Infinity"` 经 `ParseFloat` 得到的非有限值）⇒ 原样下传；差分只「不覆盖未披露」、不折零；写面 `nil` 写 SQL `NULL`、非法值拒写（`store.ErrInvalidIndexWeight`）。旧实现里写面 `nullIfZeroFloat` 的 `0 → NULL` 静默折叠、以及 `fieldFloatPtr` 把非有限值洗成 `nil` 的路径都已删除/改道。
 
 **为什么读面仍是 `COALESCE(weight, 0)`**：契约类型 `market.IndexConstituent.Weight` 是 `float64`，没有第三个取值可表达「未知」；对 `NULL` 报错会把「源端合法未披露」变成整个端点失败。写面拒收 `0` 之后本列**永不等于 0**，于是 `0 ⇔ 未知` 是**总编码**（`0` 只有一个含义）。若将来契约指针化（跨仓），三处一起改：契约类型 + 读面去 `COALESCE` + 写面允许 `&0`。
 
-**库级兜底（ADR-0015）**：`CONSTRAINT ck_index_constituents_weight CHECK (weight IS NULL OR weight > 0)`——非正值由库拒（`23514`），不依赖调用方自觉；既有库由启动期受保护回填补齐（见 §9.8「漂移处置二」）。因此「本列永不为 0」是结构性事实，不是纪律。
+**库级兜底（ADR-0015）**：`CONSTRAINT ck_index_constituents_weight CHECK (weight IS NULL OR (weight > 0 AND weight <> 'NaN'::float8 AND weight < 'Infinity'::float8))`——非正或非有限由库拒（`23514`），不依赖调用方自觉；既有库由启动期受保护回填补齐（见 §9.8「漂移处置二」）。因此「本列只可能是正有限值或 NULL」是结构性事实，不是纪律。谓词里 `<> 'NaN'` 不能省：Postgres 的 float8 排序把 NaN 当作大于一切非 NaN 值（`NaN > 0` 为真、`NaN = NaN` 也为真），`< 'Infinity'` 同时排除 `+Inf`、`> 0` 排除 `-Inf`。
 
 **字段与语义**：
 
@@ -418,7 +418,7 @@ session, sessionid, privatekey
 | `symbol` | `TEXT NOT NULL` | 成分股代码，`600519.SH` 形式 |
 | `in_date` | `DATE` | 区间左端，**观测日**：历史回填 = 该票首次出现在月末快照的期日；窗口第一期就在池内也记为该期日（真实进入日未知，不往前编）。当期推进 = 本期快照日 |
 | `out_date` | `DATE` | 区间右端（半开 `[in_date, out_date)`）：**首次观测到它不在快照内的下一期期日**；仍在池内 = `NULL`。同一只票调出后再进入会写两行 |
-| `weight` | `DOUBLE PRECISION` | 该区间内**最后一次已披露**观测的源端原值（Tushare 百分比，`0.58` = 0.58%）；源端未披露 ⇒ `NULL`（adapter 的缺失归一，**不覆盖**上期值）；**显式 `0` 被写面拒收**（`ErrZeroIndexWeight`），因此本列**永不等于 0**——读面的 `COALESCE(weight, 0)` 把 `0` 唯一地编码成「未知」（ADR-0015） |
+| `weight` | `DOUBLE PRECISION` | 该区间内**最后一次已披露**观测的源端原值（Tushare 百分比，`0.58` = 0.58%）；源端未披露 ⇒ `NULL`（adapter 的缺失归一，**不覆盖**上期值）；**非正值与非有限值（`NaN` / `±Inf`）被写面拒收**（`ErrInvalidIndexWeight`）且由 `ck_index_constituents_weight` 库级拦住，因此本列**只可能是正有限值或 NULL**——读面的 `COALESCE(weight, 0)` 把 `0` 唯一地编码成「未知」（ADR-0015） |
 
 **历史回填口径（`index_constituents_history`）**：
 
@@ -499,7 +499,7 @@ session, sessionid, privatekey
 | `news` | `news_id` | 无 | `symbol` / `title` / `publish_time` NOT NULL；`source` DEFAULT `'eastmoney'` | 无 | 一致 |
 | `hot_search` | `id` | UNIQUE `(rank, snapshot_time)` | `rank` / `keyword` / `snapshot_time` NOT NULL；`source` DEFAULT `'xueqiu'` | 无 | 一致 |
 | `global_ohlcv` | `(symbol, trade_date)` | 无 | `symbol` / `trade_date` / 四价 NOT NULL；`source` DEFAULT `'yahoo_finance'` | 无 | 一致 |
-| `index_constituents` | `id` | 无 | `index_code` / `symbol` NOT NULL；`in_date` / `out_date` **列可空**（写侧两个写者都拒零 `in_date`；历史写者另拒 `out_date <= in_date`） | `ck_index_constituents_weight`（`weight IS NULL OR weight > 0`，ADR-0015） | 一致（列宽与写侧守卫的差异是有意的；`weight` 的非正约束是**库级**事实，不靠写面自觉） |
+| `index_constituents` | `id` | 无 | `index_code` / `symbol` NOT NULL；`in_date` / `out_date` **列可空**（写侧两个写者都拒零 `in_date`；历史写者另拒 `out_date <= in_date`） | `ck_index_constituents_weight`（`weight IS NULL OR (weight > 0 AND weight <> 'NaN'::float8 AND weight < 'Infinity'::float8)`，ADR-0015） | 一致（列宽与写侧守卫的差异是有意的；`weight` 的**正有限**约束是库级事实，不靠写面自觉） |
 | `dividends` | `id` | 无 | `symbol` / `ann_date` NOT NULL | 无 | 一致 |
 | `splits` | `id` | 无 | `symbol` / `trade_date` NOT NULL；`currency` DEFAULT `'CNY'` | 无 | 一致 |
 | `market_activity` | `id` | UNIQUE `(symbol, trade_date, source)` | `symbol` / `trade_date` / `source` / `as_of` NOT NULL | `market_activity_identity_present` | 一致 |
@@ -516,9 +516,9 @@ session, sessionid, privatekey
 
 **漂移处置二（`index_constituents.weight`，2026-12-01 新增，ADR-0015）**：
 
-- 目标：把「`weight` 永不为 0」从**应用层纪律**（写面 `checkIndexWeight`）升级成**库级事实**——手写 SQL / 第二个写者同样被拦。读面 `COALESCE(weight, 0)` 的「0 ⇔ 未知」总编码只在这条约束成立时才立得住。
-- 落点：`internal/schema/market.go` 的建表定义新增具名 `CONSTRAINT ck_index_constituents_weight CHECK (weight IS NULL OR weight > 0)`；既有库由 `GuardedConstraints()` 的第二条回填补齐（`GuardedConstraint.Check` 支持任意谓词，违规判定取 `NOT (<Check>)`）。
-- 判据：`internal/schema/schema_test.go`（建表定义 + 回填清单两处必须在位）、`internal/schema/guard_pg_test.go`（干净 legacy 表补上 / 有 0 权重行只 WARN 跳过）、`internal/store/reference_write_pg_test.go`（**绕过 Go 写面直接 SQL 插 0 ⇒ 库拒 `23514` + 约束名**，NULL 与正值可写）。
+- 目标：把「`weight` 只可能是**正有限值或 NULL**」从**应用层纪律**（写面 `checkIndexWeight`）升级成**库级事实**——手写 SQL / 第二个写者同样被拦。读面 `COALESCE(weight, 0)` 的「0 ⇔ 未知」总编码只在这条约束成立时才立得住。
+- 落点：`internal/schema/market.go` 的建表定义新增具名 `CONSTRAINT ck_index_constituents_weight CHECK (weight IS NULL OR (weight > 0 AND weight <> 'NaN'::float8 AND weight < 'Infinity'::float8))`；既有库由 `GuardedConstraints()` 的第二条回填补齐（`GuardedConstraint.Check` 支持任意谓词，违规判定取 `NOT (<Check>)`）。
+- 判据：`internal/schema/schema_test.go`（建表定义 + 回填清单两处必须在位，且含 NaN/Inf 两条断言）、`internal/schema/guard_pg_test.go`（干净 legacy 表补上 / 有 0 权重行只 WARN 跳过 / 补上后 0 与 NaN、±Inf 都被拒）、`internal/store/reference_write_pg_test.go`（**绕过 Go 写面直接 SQL 插 `0` / 负值 / `NaN` / `±Inf` ⇒ 库拒 `23514` + 约束名**，NULL 与正值可写）。
 - 既有库若已有 0 权重行：启动期只 WARN（违规行数 + 样例）、不加约束、服务照常启动；修数后重启即补（框架行为，见上）。
 
 ## 10. TimescaleDB hypertable 目标形态与迁移 0002（2026-12-01，`I-V04.P2` / ADR-047）

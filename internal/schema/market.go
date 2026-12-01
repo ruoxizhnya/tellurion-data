@@ -333,6 +333,12 @@ func MarketStatements() []string {
 		)`,
 
 		// 指数成分（as-of 语义的载体）
+		// `weight` 只允许「未披露（NULL）」或「正有限值」（ADR-0015）。
+		//
+		// 为什么必须显式写 `<> 'NaN'` 与 `< 'Infinity'`：Postgres 的 float8 排序把
+		// NaN 视为大于一切非 NaN 值（`NaN > 0` 为真、`NaN = NaN` 也为真），所以
+		// `weight > 0` 挡不住 NaN；`< 'Infinity'` 同时排除 +Inf，`> 0` 排除 -Inf。
+		// 与 `internal/lake` 的行校验（`math.IsNaN || math.IsInf` 即非法）同口径。
 		`CREATE TABLE IF NOT EXISTS market.index_constituents (
 			id SERIAL PRIMARY KEY,
 			index_code VARCHAR(20) NOT NULL,
@@ -341,7 +347,11 @@ func MarketStatements() []string {
 			out_date DATE,
 			weight DOUBLE PRECISION,
 			created_at TIMESTAMPTZ DEFAULT NOW(),
-			CONSTRAINT ck_index_constituents_weight CHECK (weight IS NULL OR weight > 0)
+			CONSTRAINT ck_index_constituents_weight CHECK (
+				weight IS NULL OR (weight > 0
+					AND weight <> 'NaN'::float8
+					AND weight < 'Infinity'::float8)
+			)
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_index_constituents_asof
 			ON market.index_constituents (index_code, in_date, out_date)`,

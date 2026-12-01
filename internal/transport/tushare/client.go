@@ -312,9 +312,15 @@ func fieldFloatPtr(item []any, idx int) *float64 {
 	return &f
 }
 
-// tushareFloatOK 是「可判定失败」的数值解析器：区分「值未发布（nil）」与
-// 「非 nil 但形状变故（N/A / 13,42 / -- / bool / 数组）」。
-func tushareFloatOK(item []any, idx int) (float64, bool) {
+// tushareFloatRaw 只做「单元格 → float64」的形状解析，**不判有限性**。
+//
+// 分开的原因是 NaN / ±Inf 在下游有两种合法处置，取决于列语义：
+//   - 大多数列：非有限 = 不可用（`tushareFloatOK`，见 `daily_basic` 的脏值计数、
+//     `internal/lake` 的行校验 `math.IsNaN || math.IsInf`）；
+//   - 成分权重（ADR-0015）：非有限是**源端脏值**，必须原样下传让写面拒收并报出
+//     是哪一行——折成 `nil` 等于把「源端给了 NaN」悄悄改写成「未披露」，正是本轮
+//     在杀的形状。
+func tushareFloatRaw(item []any, idx int) (float64, bool) {
 	if idx < 0 || idx >= len(item) || item[idx] == nil {
 		return 0, false
 	}
@@ -333,6 +339,16 @@ func tushareFloatOK(item []any, idx int) (float64, bool) {
 		}
 		f = parsed
 	default:
+		return 0, false
+	}
+	return f, true
+}
+
+// tushareFloatOK 是「可判定失败」的数值解析器：区分「值未发布（nil）」与
+// 「非 nil 但形状变故（N/A / 13,42 / -- / bool / 数组 / 非有限）」。
+func tushareFloatOK(item []any, idx int) (float64, bool) {
+	f, ok := tushareFloatRaw(item, idx)
+	if !ok {
 		return 0, false
 	}
 	if math.IsNaN(f) || math.IsInf(f, 0) {

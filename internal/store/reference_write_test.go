@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -28,24 +29,32 @@ func newReferenceWriterForTest(t *testing.T, prefix string) (*ReferenceWriter, *
 // 把 0 折成 NULL 会抹掉一个真实观测，两者都不允许。
 // ADR-0015 的守卫：写面**不**把 0 权重静默折成 NULL，而是拒收。
 //
-// 语义：`nil` = 源端本期未披露（合法，写 NULL）；非正值（`&0` / 负数）= 本仓没有
-// 这种观测语义，拒收并指向本条 ADR；正值原样写。任何一处把这条规则改回去
-// （例如恢复 `nullIfZeroFloat` 式折零），本用例都会红。库侧的
-// `ck_index_constituents_weight` 另有一条真库判据（见 `reference_write_pg_test.go`）。
-func TestIndexConstituentWeightNonPositiveIsRejected(t *testing.T) {
+// 语义：`nil` = 源端本期未披露（合法，写 NULL）；非正值（`&0` / 负数）与**非有限值**
+// （`NaN` / `±Inf`）= 本仓没有这种观测语义，拒收并指向本条 ADR；正值原样写。
+// 任何一处把这条规则改回去（例如恢复 `nullIfZeroFloat` 式折零，或让 `fieldFloatPtr`
+// 把 NaN 洗成 nil），本用例都会红。库侧的 `ck_index_constituents_weight` 另有一条
+// 真库判据（见 `reference_write_pg_test.go`）。
+func TestIndexConstituentWeightInvalidIsRejected(t *testing.T) {
 	w, _ := newReferenceWriterForTest(t, "market")
 	snapshot := time.Date(2026, 10, 31, 0, 0, 0, 0, time.UTC)
 
-	for name, weight := range map[string]float64{"zero": 0, "negative": -1.5} {
+	cases := map[string]float64{
+		"zero":     0,
+		"negative": -1.5,
+		"NaN":      math.NaN(),
+		"+Inf":     math.Inf(1),
+		"-Inf":     math.Inf(-1),
+	}
+	for name, weight := range cases {
 		bad := weight
 		if _, err := w.ReplaceIndexConstituentHistory(context.Background(), "000300.SH", []ingest.ConstituentInterval{
 			{IndexCode: "000300.SH", Symbol: "600519.SH", InDate: snapshot, Weight: &bad},
-		}); !errors.Is(err, ErrNonPositiveIndexWeight) {
-			t.Fatalf("%s 权重必须拒收（非正值不是观测，未知请传 nil），got %v", name, err)
+		}); !errors.Is(err, ErrInvalidIndexWeight) {
+			t.Fatalf("%s 权重必须拒收（无效值不是观测，未知请传 nil），got %v", name, err)
 		}
 		if _, err := w.AdvanceIndexConstituents(context.Background(), "000300.SH", snapshot, []ingest.IndexWeightRow{
 			{Symbol: "600519.SH", Weight: &bad},
-		}); !errors.Is(err, ErrNonPositiveIndexWeight) {
+		}); !errors.Is(err, ErrInvalidIndexWeight) {
 			t.Fatalf("advance 路径同样必须拒收 %s 权重，got %v", name, err)
 		}
 	}
