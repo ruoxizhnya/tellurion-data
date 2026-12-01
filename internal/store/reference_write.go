@@ -30,11 +30,12 @@ import (
 // 在按交易所分片写，后到者会覆盖前者——这是本表语义不允许的用法，拒写。
 var ErrMixedTradingExchanges = errors.New("store: trading calendar batch mixes exchanges")
 
-// ErrZeroIndexWeight 表示调用方把「源端没披露权重」表达成了 0（ADR-0015）。
+// ErrNonPositiveIndexWeight 表示调用方把「源端没披露权重」表达成了 0（或给了负值）。
 //
-// 写面拒绝替调用方做这个决定：0 → NULL 的静默折叠会抹掉「源端给了 0」这个事实。
-// 未知请传 `nil`；若确有 0 权重的合法观测，先重开 ADR-0015 三处一起改。
-var ErrZeroIndexWeight = errors.New("store: explicit zero index weight is not an observation")
+// ADR-0015：写面拒绝替调用方做这个决定——`0 → NULL` 的静默折叠会抹掉「源端给了 0」
+// 这个事实。未知请传 `nil`；权重是百分比，非正值没有合法观测语义（库侧由
+// `ck_index_constituents_weight` 再兜一层，见 `internal/schema/market.go`）。
+var ErrNonPositiveIndexWeight = errors.New("store: non-positive index weight is not an observation")
 
 // TradingDay 是 `market.trading_calendar` 的行（store 侧镜像）。
 //
@@ -205,10 +206,11 @@ func (w *ReferenceWriter) UpsertTradingDays(ctx context.Context, days []TradingD
 // NULL，不再用零时刻冒充——零时刻落库会被读面读成「已于公元 1 年调出」。
 //
 // **权重三态（ADR-0015）**：`Weight == nil` = 源端本期未披露 ⇒ 写 SQL NULL；
-// `Weight == &0` = 源端明确给出 0 ⇒ **拒收**（`ErrZeroIndexWeight`）。这里刻意
+// 非正值（`&0` / 负值）= **拒收**（`ErrNonPositiveIndexWeight`）。这里刻意
 // 不做 `0 → NULL` 的静默折叠：折叠会把「源端给了 0」这个事实抹掉，而这正是
-// 本轮在杀的形状。0 权重若真有合法观测语义，须先重开 ADR-0015（契约类型 +
-// 读面 + 本写面三处一起改），不能靠写面替它做决定。
+// 本轮在杀的形状。库侧还有 `ck_index_constituents_weight`，所以「本列永不
+// 非正」不依赖调用方自觉。0 权重若真有合法观测语义，须先重开 ADR-0015
+// （契约类型 + 读面 + 本写面三处一起改），不能靠写面替它做决定。
 func (w *ReferenceWriter) ReplaceIndexConstituentHistory(ctx context.Context, indexCode string, rows []ingest.ConstituentInterval) (int, error) {
 	indexCode = strings.TrimSpace(indexCode)
 	if indexCode == "" {
@@ -284,7 +286,7 @@ func (w *ReferenceWriter) ReplaceIndexConstituentHistory(ctx context.Context, in
 // 静默当「今天」会让历史区间整体偏移。
 //
 // 权重三态同 `ReplaceIndexConstituentHistory`（ADR-0015）：`nil` = 本期未披露
-// ⇒ `COALESCE($3, weight)` 保留旧值；`&0` 拒收，不做静默折叠。
+// ⇒ `COALESCE($3, weight)` 保留旧值；非正值拒收，不做静默折叠。
 func (w *ReferenceWriter) AdvanceIndexConstituents(ctx context.Context, indexCode string, snapshot time.Time, rows []ingest.IndexWeightRow) (int, error) {
 	indexCode = strings.TrimSpace(indexCode)
 	if indexCode == "" {
@@ -549,13 +551,14 @@ func nullIfEmpty(s string) any {
 
 // checkIndexWeight 是成分权重的三态校验（ADR-0015）。
 //
-// `nil` = 源端本期未披露（合法，写 SQL NULL）；`&0` = 源端明确给出 0 —— 本仓
-// **没有**「0 权重」这种观测语义（0 权重若合法，读面就必须能把它与未知分开，
-// 那要先改契约类型），所以拒收并报明原因，而不是在这里静默折成 NULL。
+// `nil` = 源端本期未披露（合法，写 SQL NULL）；非正值（`0` 或负数）= 本仓没有
+// 这种观测语义，拒收并报明原因，而不是静默折成 NULL。库侧另有
+// `ck_index_constituents_weight`（`weight IS NULL OR weight > 0`）兜底，
+// 这里是同一条不变式的第一道、也是会给人看的报文的那一道。
 func checkIndexWeight(symbol string, weight *float64) error {
-	if weight != nil && *weight == 0 {
-		return fmt.Errorf("%w: %s 权重为 0；源端未披露请传 nil，不要用 0（ADR-0015）",
-			ErrZeroIndexWeight, strings.TrimSpace(symbol))
+	if weight != nil && *weight <= 0 {
+		return fmt.Errorf("%w: %s 权重为 %v；源端未披露请传 nil，不要用 0（ADR-0015）",
+			ErrNonPositiveIndexWeight, strings.TrimSpace(symbol), *weight)
 	}
 	return nil
 }

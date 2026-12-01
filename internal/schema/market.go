@@ -340,7 +340,8 @@ func MarketStatements() []string {
 			in_date DATE,
 			out_date DATE,
 			weight DOUBLE PRECISION,
-			created_at TIMESTAMPTZ DEFAULT NOW()
+			created_at TIMESTAMPTZ DEFAULT NOW(),
+			CONSTRAINT ck_index_constituents_weight CHECK (weight IS NULL OR weight > 0)
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_index_constituents_asof
 			ON market.index_constituents (index_code, in_date, out_date)`,

@@ -11,6 +11,36 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// 权重非正必须是**库级**约束（ADR-0015）：新库靠 `CREATE TABLE` 里的具名 CHECK，
+// 既有库靠 `GuardedConstraints()` 回填。两处任一缺失 ⇒ 本用例红。
+//
+// 为什么必须两处：`CREATE TABLE IF NOT EXISTS` 不会回改既有表，只写建表定义等于
+// 新库有、老库没有；只写回填等于新库要等启动期才补上（且不幂等的地方会漏）。
+func TestGuardedConstraints_RegisterIndexWeightCheck(t *testing.T) {
+	entries := GuardedConstraints()
+	var entry *GuardedConstraint
+	for i := range entries {
+		if entries[i].Table == marketSchema+".index_constituents" && entries[i].Column == "weight" {
+			entry = &entries[i]
+			break
+		}
+	}
+	require.NotNil(t, entry, "index_constituents.weight 必须登记在回填清单里")
+	assert.Equal(t, "ck_index_constituents_weight", entry.Name)
+	assert.Equal(t, "weight IS NULL OR weight > 0", entry.Check, "区间断言走 Check，不走白名单")
+	assert.Empty(t, entry.Allowed, "Allowed 与 Check 二选一")
+	assert.False(t, entry.NotNull, "NULL = 源端未披露，必须可空")
+
+	var inDDL bool
+	for _, s := range Statements() {
+		if strings.Contains(s, "CREATE TABLE IF NOT EXISTS market.index_constituents") &&
+			strings.Contains(s, "CONSTRAINT ck_index_constituents_weight CHECK (weight IS NULL OR weight > 0)") {
+			inDDL = true
+		}
+	}
+	assert.True(t, inDDL, "建表定义里必须有同一条具名 CHECK（新库不等启动期）")
+}
+
 // A 集必须**恰好**是这 12 张：多一张 = 把 C 集偷放进门里；少一张 = 门有洞。
 func TestASet_IsExactlyTheTwelveDeclaredTables(t *testing.T) {
 	require.Equal(t, []string{

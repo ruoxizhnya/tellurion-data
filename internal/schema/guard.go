@@ -33,23 +33,41 @@ type Execer interface {
 }
 
 // GuardedConstraint 是一条「建表定义里已有、既有库可能缺」的约束。
+//
+// `Allowed` 与 `Check` 二选一：白名单能表达的就用 `Allowed`（生成
+// `CHECK (col IN (...))`）；需要区间/复合断言时用 `Check` 直接给谓词原文。
+// `Check` 是**本包常量**（不是外部输入），拼进 DDL 不构成注入面；
+// 违规判定统一取 `NOT (<Check>)`，所以谓词必须写成「合法行返回 true」。
 type GuardedConstraint struct {
-	Table   string   // 形如 market.trading_calendar
-	Column  string   // 受约束的列
+	Table   string   // 形如 market.index_constituents
+	Column  string   // 受约束的列（用于判幂等、违规计数、告警样例）
 	Name    string   // 约束名（pg_constraint.conname）
-	Allowed []string // CHECK 白名单；空 = 只补 NOT NULL
+	Allowed []string // CHECK 白名单；空 = 不用白名单
+	Check   string   // 任意 CHECK 谓词；非空时优先于 Allowed
 	NotNull bool     // 是否回填 NOT NULL
 }
 
 // GuardedConstraints 返回需要回填的约束（顺序即执行顺序）。
 func GuardedConstraints() []GuardedConstraint {
-	return []GuardedConstraint{{
-		Table:   marketSchema + ".trading_calendar",
-		Column:  "exchange",
-		Name:    "ck_trading_calendar_exchange",
-		Allowed: []string{"SSE", "SZSE", "BSE"},
-		NotNull: true,
-	}}
+	return []GuardedConstraint{
+		{
+			Table:   marketSchema + ".trading_calendar",
+			Column:  "exchange",
+			Name:    "ck_trading_calendar_exchange",
+			Allowed: []string{"SSE", "SZSE", "BSE"},
+			NotNull: true,
+		},
+		{
+			// ADR-0015：写面拒收 0 权重只是应用层纪律；这条 CHECK 让
+			// 「`weight` 列永不等于 0」成为**结构性事实**（手写 SQL / 第二个
+			// 写者同样被库拦住），读面 `COALESCE(weight, 0)` 的
+			// 「0 ⇔ 未知」才立得住。NULL 合法（源端未披露）。
+			Table:  marketSchema + ".index_constituents",
+			Column: "weight",
+			Name:   "ck_index_constituents_weight",
+			Check:  "weight IS NULL OR weight > 0",
+		},
+	}
 }
 
 // ApplyGuardedConstraints 幂等、受保护地补齐既有库缺失的约束。
@@ -106,7 +124,7 @@ func (g GuardedConstraint) apply(ctx context.Context, db Execer, warnf func(stri
 			return fmt.Errorf("set not null: %w", err)
 		}
 	}
-	if !hasConstraint && len(g.Allowed) > 0 {
+	if !hasConstraint && (len(g.Allowed) > 0 || g.Check != "") {
 		if _, err := db.Exec(ctx, g.addConstraintSQL()); err != nil {
 			return fmt.Errorf("add constraint: %w", err)
 		}
@@ -162,13 +180,18 @@ func (g GuardedConstraint) violationWhere(needNotNull bool) string {
 	if needNotNull {
 		parts = append(parts, g.Column+" IS NULL")
 	}
-	if len(g.Allowed) > 0 {
+	if g.Check != "" {
+		parts = append(parts, "NOT ("+g.Check+")")
+	} else if len(g.Allowed) > 0 {
 		parts = append(parts, g.Column+" NOT IN ("+quoteList(g.Allowed)+")")
 	}
 	return strings.Join(parts, " OR ")
 }
 
 func (g GuardedConstraint) addConstraintSQL() string {
+	if g.Check != "" {
+		return fmt.Sprintf("ALTER TABLE %s ADD CONSTRAINT %s CHECK (%s)", g.Table, g.Name, g.Check)
+	}
 	return fmt.Sprintf("ALTER TABLE %s ADD CONSTRAINT %s CHECK (%s IN (%s))",
 		g.Table, g.Name, g.Column, quoteList(g.Allowed))
 }

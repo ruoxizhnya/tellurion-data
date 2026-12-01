@@ -407,7 +407,7 @@ session, sessionid, privatekey
 
 **为什么读面仍是 `COALESCE(weight, 0)`**：契约类型 `market.IndexConstituent.Weight` 是 `float64`，没有第三个取值可表达「未知」；对 `NULL` 报错会把「源端合法未披露」变成整个端点失败。写面拒收 `0` 之后本列**永不等于 0**，于是 `0 ⇔ 未知` 是**总编码**（`0` 只有一个含义）。若将来契约指针化（跨仓），三处一起改：契约类型 + 读面去 `COALESCE` + 写面允许 `&0`。
 
-**已知残留**：DB 层无 `CHECK (weight IS NULL OR weight > 0)`——`internal/schema/guard.go` 的回填框架只支持 NOT NULL 与白名单 `CHECK ... IN (...)`，装不下区间断言；手写 SQL 旁路写 `0` 时读面会静默当未知。出现第二个写者时先立单补这条约束。
+**库级兜底（ADR-0015）**：`CONSTRAINT ck_index_constituents_weight CHECK (weight IS NULL OR weight > 0)`——非正值由库拒（`23514`），不依赖调用方自觉；既有库由启动期受保护回填补齐（见 §9.8「漂移处置二」）。因此「本列永不为 0」是结构性事实，不是纪律。
 
 **字段与语义**：
 
@@ -499,7 +499,7 @@ session, sessionid, privatekey
 | `news` | `news_id` | 无 | `symbol` / `title` / `publish_time` NOT NULL；`source` DEFAULT `'eastmoney'` | 无 | 一致 |
 | `hot_search` | `id` | UNIQUE `(rank, snapshot_time)` | `rank` / `keyword` / `snapshot_time` NOT NULL；`source` DEFAULT `'xueqiu'` | 无 | 一致 |
 | `global_ohlcv` | `(symbol, trade_date)` | 无 | `symbol` / `trade_date` / 四价 NOT NULL；`source` DEFAULT `'yahoo_finance'` | 无 | 一致 |
-| `index_constituents` | `id` | 无 | `index_code` / `symbol` NOT NULL；`in_date` / `out_date` **列可空**（写侧两个写者都拒零 `in_date`；历史写者另拒 `out_date <= in_date`） | 无 | 一致（列宽与写侧守卫的差异是有意的） |
+| `index_constituents` | `id` | 无 | `index_code` / `symbol` NOT NULL；`in_date` / `out_date` **列可空**（写侧两个写者都拒零 `in_date`；历史写者另拒 `out_date <= in_date`） | `ck_index_constituents_weight`（`weight IS NULL OR weight > 0`，ADR-0015） | 一致（列宽与写侧守卫的差异是有意的；`weight` 的非正约束是**库级**事实，不靠写面自觉） |
 | `dividends` | `id` | 无 | `symbol` / `ann_date` NOT NULL | 无 | 一致 |
 | `splits` | `id` | 无 | `symbol` / `trade_date` NOT NULL；`currency` DEFAULT `'CNY'` | 无 | 一致 |
 | `market_activity` | `id` | UNIQUE `(symbol, trade_date, source)` | `symbol` / `trade_date` / `source` / `as_of` NOT NULL | `market_activity_identity_present` | 一致 |
@@ -507,12 +507,19 @@ session, sessionid, privatekey
 
 **`visible_at` 分布**：只出现在 A 集 12 张（`announcements` / `capital_flow` / `global_ohlcv` / `hot_search` / `limit_up_pool` / `news` / `ohlcv_daily_qfq` / `ohlcv_minute` / `realtime_quote` / `sectors` / `stock_sector_map` / `top_list`），B 集（`market_activity` 用 `as_of`）与 C 集（`stocks` / `trading_calendar` / `index_constituents` / `dividends` / `splits` / `stock_fundamentals` / `daily_basic`）均无 ⇒ 与 `visible_at.go` 的口径一致。
 
-**漂移处置（`trading_calendar`，2026-11-12 已回填）**：
+**漂移处置一（`trading_calendar`，2026-11-12 已回填）**：
 
 - 成因：既有库建于 2026-11-10，`exchange` 的 `NOT NULL` + `CHECK` 是 ADR-0009（2026-11-11）之后加进 DDL 的；`CREATE TABLE IF NOT EXISTS` 不会回改既有表。
 - 回填路径：启动期 `schema.ApplyGuardedConstraints`（ADR-0009「既有库回填路径」）——先查 `pg_constraint` / `pg_attribute` 判幂等，再 `SELECT` 校验无 NULL、无越界值，通过才 `SET NOT NULL` + `ADD CONSTRAINT`；校验不通过只打 **WARN**（违规行数 + 样例）、不加约束、服务照常启动。
 - 实测：2026-11-12 重启 data-service 后，`ck_trading_calendar_exchange` 在位、`exchange.attnotnull = true`；1,096 行全为 `'SSE'`，回填未改任何数据。
 - 三处同步：`internal/schema/market.go`（`CREATE TABLE` 定义）→ `internal/schema/guard.go` + `cmd/dataservice` 的 `applySchema`（启动执行）→ 本节（核对基准）。以后若再加「建表定义里有、既有库可能缺」的约束，三处一起改，并补 PG 用例。
+
+**漂移处置二（`index_constituents.weight`，2026-12-01 新增，ADR-0015）**：
+
+- 目标：把「`weight` 永不为 0」从**应用层纪律**（写面 `checkIndexWeight`）升级成**库级事实**——手写 SQL / 第二个写者同样被拦。读面 `COALESCE(weight, 0)` 的「0 ⇔ 未知」总编码只在这条约束成立时才立得住。
+- 落点：`internal/schema/market.go` 的建表定义新增具名 `CONSTRAINT ck_index_constituents_weight CHECK (weight IS NULL OR weight > 0)`；既有库由 `GuardedConstraints()` 的第二条回填补齐（`GuardedConstraint.Check` 支持任意谓词，违规判定取 `NOT (<Check>)`）。
+- 判据：`internal/schema/schema_test.go`（建表定义 + 回填清单两处必须在位）、`internal/schema/guard_pg_test.go`（干净 legacy 表补上 / 有 0 权重行只 WARN 跳过）、`internal/store/reference_write_pg_test.go`（**绕过 Go 写面直接 SQL 插 0 ⇒ 库拒 `23514` + 约束名**，NULL 与正值可写）。
+- 既有库若已有 0 权重行：启动期只 WARN（违规行数 + 样例）、不加约束、服务照常启动；修数后重启即补（框架行为，见上）。
 
 ## 10. TimescaleDB hypertable 目标形态与迁移 0002（2026-12-01，`I-V04.P2` / ADR-047）
 

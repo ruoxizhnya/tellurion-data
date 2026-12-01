@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/ruoxizhnya/tellurion-contracts/domain/market"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -195,6 +196,45 @@ func TestReferenceWriter_PG_AdvanceIndexConstituentsDerivesIntervals(t *testing.
 	require.NoError(t, pool.QueryRow(ctx,
 		"SELECT count(*) FROM "+scratch+".index_constituents WHERE index_code = '000300.SH'").Scan(&total))
 	assert.Equal(t, 3, total, "replaying the same snapshot must not append rows")
+}
+
+// 库层的结构性事实（ADR-0015）：`weight` 非正由 CHECK 拦住，不靠写面自觉。
+//
+// 判据是**绕过 Go 写面、直接 SQL 插 0** 必须被库拒（SQLSTATE 23514 =
+// check_violation，且约束名可定位），而 `NULL`（源端未披露）与正值必须能写。
+// 把 `ck_index_constituents_weight` 从 DDL / 回填里删掉，本用例立刻红。
+func TestReferenceWriter_PG_DatabaseRejectsNonPositiveWeight(t *testing.T) {
+	pool := pgPool(t)
+	scratch := scratchSchema(t, pool)
+	ctx := context.Background()
+
+	// 先确认约束在位，否则下面的「必须被拒」会退化成空断言。
+	var conname string
+	require.NoError(t, pool.QueryRow(ctx,
+		`SELECT conname FROM pg_constraint WHERE conrelid = to_regclass($1) AND conname = $2`,
+		scratch+".index_constituents", "ck_index_constituents_weight").Scan(&conname))
+
+	insert := "INSERT INTO " + scratch + ".index_constituents (index_code, symbol, in_date, weight) VALUES ($1, $2, $3, $4)"
+
+	_, err := pool.Exec(ctx, insert, "000300.SH", "600519.SH", "2021-01-29", nil)
+	require.NoError(t, err, "weight NULL 必须合法：源端未披露是一个事实")
+
+	_, err = pool.Exec(ctx, insert, "000300.SH", "600000.SH", "2021-01-29", 3.1)
+	require.NoError(t, err, "正权重必须合法")
+
+	for _, bad := range []float64{0, -1.5} {
+		_, err := pool.Exec(ctx, insert, "000300.SH", "000001.SZ", "2021-01-29", bad)
+		require.Error(t, err, "weight=%v 必须被库拒（读面不许替它兜底）", bad)
+		var pgErr *pgconn.PgError
+		require.ErrorAs(t, err, &pgErr)
+		assert.Equal(t, "23514", pgErr.Code, "必须是 check_violation，不是连接/权限错误")
+		assert.Equal(t, "ck_index_constituents_weight", pgErr.ConstraintName, "约束名要能定位到 ADR-0015")
+	}
+
+	var rows int
+	require.NoError(t, pool.QueryRow(ctx,
+		"SELECT count(*) FROM "+scratch+".index_constituents").Scan(&rows))
+	assert.Equal(t, 2, rows, "被拒的两行不许留下任何写入")
 }
 
 // 可缺失字段的真库往返（contracts v0.17.0 / AD-7、AD-11）：
