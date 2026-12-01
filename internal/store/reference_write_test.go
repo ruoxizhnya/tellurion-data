@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -24,6 +25,24 @@ func newReferenceWriterForTest(t *testing.T, prefix string) (*ReferenceWriter, *
 // contracts v0.17.0 / AD-7：`market_cap` 是 `*float64` —— nil（拿不到）必须写
 // SQL NULL，显式 0（市值真的是 0）必须原样写 0。把 nil 折成 0 会污染加权计算，
 // 把 0 折成 NULL 会抹掉一个真实观测，两者都不允许。
+// ADR-0014 决策一的守卫：成分权重在本仓是「值类型 + 0 = 无观测」，不是三态字段。
+//
+// 把 `IndexConstituent.Weight` 改成 `*float64`，或让 `nullIfZeroFloat(0)` 不再折
+// NULL，都会让它红 —— 这是有意的：那条裁决规定「三处一起改」（contracts 类型 /
+// `DeriveIndexConstituentIntervals` 的取权重规则 / 读写面），只改一处会造成
+// 「类型说可分、数据里永远没有 0」的假三态。
+func TestIndexConstituentWeightZeroMeansUnknown(t *testing.T) {
+	if kind := reflect.TypeOf(market.IndexConstituent{}.Weight).Kind(); kind != reflect.Float64 {
+		t.Fatalf("IndexConstituent.Weight kind = %v, want float64；指针化前先重开 ADR-0014 决策一（三处一起改）", kind)
+	}
+	if got := nullIfZeroFloat(0); got != nil {
+		t.Fatalf("0 权重必须写 SQL NULL（0 = 无观测），got %v", got)
+	}
+	if got := nullIfZeroFloat(2.5); got != 2.5 {
+		t.Fatalf("非零权重必须原样保留，got %v", got)
+	}
+}
+
 func TestReferenceWriter_UpsertStocksDistinguishesNilAndZeroMarketCap(t *testing.T) {
 	w, db := newReferenceWriterForTest(t, "market")
 	delist := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)

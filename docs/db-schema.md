@@ -412,7 +412,7 @@ session, sessionid, privatekey
 | `symbol` | `TEXT NOT NULL` | 成分股代码，`600519.SH` 形式 |
 | `in_date` | `DATE` | 区间左端，**观测日**：历史回填 = 该票首次出现在月末快照的期日；窗口第一期就在池内也记为该期日（真实进入日未知，不往前编）。当期推进 = 本期快照日 |
 | `out_date` | `DATE` | 区间右端（半开 `[in_date, out_date)`）：**首次观测到它不在快照内的下一期期日**；仍在池内 = `NULL`。同一只票调出后再进入会写两行 |
-| `weight` | `DOUBLE PRECISION` | 该区间内**最后一次非空观测**的源端原值（Tushare 百分比，`0.58` = 0.58%）；不按日为权重拆段；源端为空 ⇒ `NULL` |
+| `weight` | `DOUBLE PRECISION` | 该区间内**最后一次非零**观测的源端原值（Tushare 百分比，`0.58` = 0.58%）；`0` = 无有效观测（ADR-0014 决策一），不覆盖上期值；不按日为权重拆段；源端为空 ⇒ `NULL` |
 
 **历史回填口径（`index_constituents_history`）**：
 
