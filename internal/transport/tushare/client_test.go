@@ -177,8 +177,11 @@ func TestFetchDailyOHLCV_AppliesQFQAndUnits(t *testing.T) {
 	if rows[0].Volume != 123450 { // 1234.5 手 × 100
 		t.Fatalf("volume = %v, want 123450", rows[0].Volume)
 	}
-	if rows[0].Turnover != 5500 { // 5.5 千元 × 1000，不取整
+	if rows[0].Turnover == nil || *rows[0].Turnover != 5500 { // 5.5 千元 × 1000，不取整
 		t.Fatalf("turnover = %v, want 5500", rows[0].Turnover)
+	}
+	if rows[0].TradeDays != nil {
+		t.Fatalf("trade_days 必须保持 nil（这条路径不算上市第几个交易日），得到 %v", *rows[0].TradeDays)
 	}
 	if rows[1].Close != 20 || rows[1].Volume != 10000 {
 		t.Fatalf("row[1] = %+v", rows[1])

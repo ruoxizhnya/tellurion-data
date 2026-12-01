@@ -233,6 +233,13 @@ func (c *Client) normalizeDailyOHLCV(resp *response, symbol string, factors map[
 			continue
 		}
 		scale := f / baseFactor
+		// 成交额：千元 → 元。源端该格为空 = 未披露（nil），**不折 0**：
+		// 缺成交额是合法源端行为，落库写 NULL，读面读回 nil。
+		var turnover *float64
+		if v := fieldFloatPtr(item, 7); v != nil {
+			scaled := *v * cnyPerAmountUnit
+			turnover = &scaled
+		}
 		records = append(records, market.OHLCV{
 			Symbol:   symbol,
 			Date:     t,
@@ -241,7 +248,9 @@ func (c *Client) normalizeDailyOHLCV(resp *response, symbol string, factors map[
 			Low:      fieldFloat(item, 4) * scale,
 			Close:    fieldFloat(item, 5) * scale,
 			Volume:   math.Round(fieldFloat(item, 6) * sharesPerLot),
-			Turnover: fieldFloat(item, 7) * cnyPerAmountUnit,
+			Turnover: turnover,
+			// TradeDays 不填（nil）：这条路径本来就不算「上市第几个交易日」，
+			// 以前写 0 会被读成「上市首日」，现在明确是「未知」。
 		})
 	}
 	return records, skipped

@@ -136,7 +136,8 @@ func TestAcceptance_AltfeedRunsTheWholeChainWithConfigOnly(t *testing.T) {
 	// 单位换算必须在模块里就完成：库里存的是**股**，不是手。
 	assert.Equal(t, float64(1000)*100, bars[0].Volume)
 	assert.Equal(t, float64(1001)*100, bars[1].Volume)
-	assert.Equal(t, float64(7000), bars[0].Turnover, "千元 → 元")
+	require.NotNil(t, bars[0].Turnover)
+	assert.Equal(t, float64(7000), *bars[0].Turnover, "千元 → 元")
 	assert.Equal(t, 50.0, bars[0].Close, "收盘价来自源侧字符串 50.00")
 	assert.False(t, bars[0].VisibleAt.IsZero(), "可见时刻必须由闸门按声明锚点填好")
 	assert.Equal(t, market.Freq1d, bars[0].Frequency)
@@ -178,12 +179,14 @@ func TestAcceptance_AltfeedIsVisibleThroughTheLegacyReadFace(t *testing.T) {
 	assert.Equal(t, 50.0, body.OHLCV[0].Close)
 }
 
-// 缺失模式：源侧未披露成交额的那些行，写面落的是 **NULL**（不是 0）。
+// 缺失模式：源侧未披露成交额的那些行，写面落的是 **NULL**（不是 0），
+// 读面读回来是 **nil**（不是 0），二者在结果里可分。
 //
-// 这条同时也是 ADR-0016 记录的裂缝：`market.OHLCV.Turnover` 是值类型，
-// 兼容读面 `store.ReadBars` 扫 NULL 会失败 —— 缺失语义在契约里没有承载位。
-// 用例把这件事钉成事实（读面**报错**），而不是留一句「大概会出问题」。
-func TestAcceptance_UndisclosedTurnoverLandsAsNullAndTheReadFaceRejectsIt(t *testing.T) {
+// 这条是 `DATA-OHLCV-NULLABLE-FIELDS` 的验收，口径是「缺要在结果里可表达」：
+// 源端不披露成交额是合法的，所以读面**不许报错**（以前契约是值类型，扫 NULL 直接
+// 失败）、也**不许折 0**（那等于凭空发明一个成交额）。反证：读面把 `turnover`
+// 换回 `COALESCE(turnover, 0)`，本用例立刻红在「nil 变成了 0」。
+func TestAcceptance_UndisclosedTurnoverLandsAsNullAndReadsBackAsNil(t *testing.T) {
 	s := newScratch(t)
 	runner := s.runner(t)
 	_, err := runJob(t, runner, ingest.DataTypeOHLCDaily, []string{altfeed.SymbolPartial})
@@ -193,14 +196,73 @@ func TestAcceptance_UndisclosedTurnoverLandsAsNullAndTheReadFaceRejectsIt(t *tes
 	require.NoError(t, s.pool.QueryRow(context.Background(),
 		"SELECT COUNT(*) FROM "+s.name+".ohlcv_daily_qfq WHERE turnover IS NULL").Scan(&nulls))
 	assert.Equal(t, 3, nulls, "五日窗口里偶数序号日未披露 ⇒ 3 行 NULL")
+	// 写面不许把「未披露」折成 0：显式 0 的行数必须是 0（源侧没有一天披露 0）。
+	var zeros int
+	require.NoError(t, s.pool.QueryRow(context.Background(),
+		"SELECT COUNT(*) FROM "+s.name+".ohlcv_daily_qfq WHERE turnover = 0").Scan(&zeros))
+	assert.Zero(t, zeros, "未披露必须落 NULL，不许落 0")
 
 	from := time.Date(2026, 3, 2, 0, 0, 0, 0, time.UTC)
 	to := time.Date(2026, 3, 6, 0, 0, 0, 0, time.UTC)
 	bars, err := s.reader.ReadBars(context.Background(), []string{altfeed.SymbolPartial}, from, to, market.Freq1d)
-	require.Error(t, err, "契约里的 Turnover 是值类型，NULL 读不出来")
-	assert.Empty(t, bars)
-	assert.Contains(t, err.Error(), "read daily bars")
+	require.NoError(t, err, "缺成交额是合法源端行为，读面不许整条失败")
+	require.Len(t, bars, 5)
+
+	// 交易日升序：i=0,2,4 未披露（nil），i=1,3 披露（千元 → 元）。
+	for i, want := range []*float64{nil, floatPtr(14000), nil, floatPtr(28000), nil} {
+		if want == nil {
+			assert.Nil(t, bars[i].Turnover, "第 %d 根 bar 的成交额未披露 ⇒ nil（不是 0）", i)
+			continue
+		}
+		require.NotNil(t, bars[i].Turnover, "第 %d 根 bar 的成交额已披露", i)
+		assert.Equal(t, *want, *bars[i].Turnover, "第 %d 根 bar 的成交额（千元 → 元）", i)
+	}
+
+	// 「缺」与「确为 0」必须可分：这五根 bar 里没有一根是 0。
+	for i := range bars {
+		if bars[i].Turnover != nil {
+			assert.NotZero(t, *bars[i].Turnover, "第 %d 根被读成 nil 的行不许退化成 0", i)
+		}
+	}
+
+	// wire 口径：G3 兼容读面的 JSON 里，未披露的行**没有** `turnover` 键
+	// （缺键 = 未知），披露的行带着数；任何一侧都不许出现 `"turnover":0`。
+	agg, err := serving.New(serving.Options{
+		Bars:     s.reader,
+		Universe: s.reader,
+		Calendar: s.reader,
+		Versions: s.reader,
+	})
+	require.NoError(t, err)
+	server := httptest.NewServer(httpapi.New(agg,
+		httpapi.WithLegacyReader(s.reader),
+		httpapi.WithAuthorizer(httpapi.NewOpenAuthorizer()),
+	).Routes())
+	t.Cleanup(server.Close)
+
+	resp, err := http.Get(server.URL + "/ohlcv/" + altfeed.SymbolPartial + "?start_date=20260302&end_date=20260306")
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	var raw struct {
+		OHLCV []map[string]any `json:"ohlcv"`
+	}
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&raw))
+	require.Len(t, raw.OHLCV, 5)
+	for i, row := range raw.OHLCV {
+		value, present := row["turnover"]
+		if i%2 == 0 {
+			assert.False(t, present, "第 %d 行未披露 ⇒ 报文里缺 turnover 键，得到 %v", i, value)
+			continue
+		}
+		require.True(t, present, "第 %d 行已披露 ⇒ 报文里必须有 turnover 键", i)
+		assert.NotZero(t, value, "第 %d 行的 turnover 不许被折成 0", i)
+	}
 }
+
+// floatPtr 造一个可空成交额（nil 表示「未披露」）。
+func floatPtr(v float64) *float64 { return &v }
 
 // 验收（DATA-WRITE-SPEC-REGISTRY）：新 data_type **在模块声明了 WriteSpec 之后
 // 必须能正常写入**。这是这次改造的验收标准——挂载面该做的（登记、声明、取数、

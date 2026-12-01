@@ -104,6 +104,8 @@ func shTimestamp(hour, minute int) time.Time {
 }
 
 func dailyBar(symbol string, tradeDate time.Time, close float64) market.OHLCV {
+	turnover := 10000.0
+	tradeDays := 1
 	return market.OHLCV{
 		Symbol:    symbol,
 		Date:      tradeDate,
@@ -112,14 +114,15 @@ func dailyBar(symbol string, tradeDate time.Time, close float64) market.OHLCV {
 		Low:       close - 2,
 		Close:     close,
 		Volume:    1000,
-		Turnover:  10000,
-		TradeDays: 1,
+		Turnover:  &turnover,
+		TradeDays: &tradeDays,
 		Frequency: market.Freq1d,
 		VisibleAt: market.DailyVisibleAt(tradeDate),
 	}
 }
 
 func minuteBar(symbol string, start time.Time, close float64) market.OHLCV {
+	turnover := 1000.0
 	return market.OHLCV{
 		Symbol:    symbol,
 		Date:      start,
@@ -128,7 +131,7 @@ func minuteBar(symbol string, start time.Time, close float64) market.OHLCV {
 		Low:       close - 2,
 		Close:     close,
 		Volume:    100,
-		Turnover:  1000,
+		Turnover:  &turnover,
 		Frequency: market.Freq1m,
 		VisibleAt: market.IntradayVisibleAt(start, 1),
 	}

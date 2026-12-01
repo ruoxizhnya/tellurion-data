@@ -94,6 +94,7 @@ func parseFixtureRow(tb testing.TB, record []string) Row {
 	if err != nil {
 		tb.Fatalf("解析 visible_at=%q 失败: %v", record[9], err)
 	}
+	turnover := parseFloat(7, "turnover")
 	return Row{
 		Symbol:            record[0],
 		TradeDate:         record[1],
@@ -102,11 +103,16 @@ func parseFixtureRow(tb testing.TB, record []string) Row {
 		Low:               parseFloat(4, "low"),
 		Close:             parseFloat(5, "close"),
 		Volume:            parseFloat(6, "volume"),
-		Turnover:          parseFloat(7, "turnover"),
-		TradeDays:         tradeDays,
+		Turnover:          &turnover,
+		TradeDays:         &tradeDays,
 		VisibleAtUnixNano: visibleAt.UnixNano(),
 	}
 }
+
+// lakeF64Ptr / lakeI64Ptr 造可空列的取值（nil = 源端未披露）。
+func lakeF64Ptr(v float64) *float64 { return &v }
+
+func lakeI64Ptr(v int64) *int64 { return &v }
 
 // writeRealSnapshot 用真实夹具的前 rows 行写一份快照，返回根目录与 manifest。
 func writeRealSnapshot(tb testing.TB, rows int) (string, Manifest) {
@@ -150,20 +156,37 @@ func assertRowsIdentical(t *testing.T, want, got []Row) {
 }
 
 // rowBytes 把一行按固定布局折成字节串（字符串 + 浮点位模式 + 整数字节序）。
+//
+// 可空列先写「是否存在」的标记字节，再写值：nil 与 0 必须判出差异，
+// 否则「缺成交额」与「成交额 0」在比对里又会同形。
 func rowBytes(row Row) []byte {
 	var buf bytes.Buffer
 	buf.WriteString(row.Symbol)
 	buf.WriteByte(0)
 	buf.WriteString(row.TradeDate)
 	buf.WriteByte(0)
-	for _, v := range []float64{row.Open, row.High, row.Low, row.Close, row.Volume, row.Turnover} {
+	for _, v := range []float64{row.Open, row.High, row.Low, row.Close, row.Volume} {
 		var word [8]byte
 		binary.LittleEndian.PutUint64(word[:], math.Float64bits(v))
 		buf.Write(word[:])
 	}
+	if row.Turnover == nil {
+		buf.WriteByte(0)
+	} else {
+		buf.WriteByte(1)
+		var word [8]byte
+		binary.LittleEndian.PutUint64(word[:], math.Float64bits(*row.Turnover))
+		buf.Write(word[:])
+	}
+	if row.TradeDays == nil {
+		buf.WriteByte(0)
+	} else {
+		buf.WriteByte(1)
+		var word [8]byte
+		binary.LittleEndian.PutUint64(word[:], uint64(*row.TradeDays))
+		buf.Write(word[:])
+	}
 	var word [8]byte
-	binary.LittleEndian.PutUint64(word[:], uint64(row.TradeDays))
-	buf.Write(word[:])
 	binary.LittleEndian.PutUint64(word[:], uint64(row.VisibleAtUnixNano))
 	buf.Write(word[:])
 	return buf.Bytes()

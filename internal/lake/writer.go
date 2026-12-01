@@ -147,14 +147,19 @@ func validateRow(r Row) error {
 		v    float64
 	}{
 		{"volume", r.Volume},
-		{"turnover", r.Turnover},
 	} {
 		if math.IsNaN(p.v) || math.IsInf(p.v, 0) || p.v < 0 {
 			return fmt.Errorf("%s=%v 必须是非负有限值", p.name, p.v)
 		}
 	}
-	if r.TradeDays < 0 {
-		return fmt.Errorf("trade_days=%d 不能为负", r.TradeDays)
+	// nil = 源端未披露（合法）；非 nil 仍要过「非负有限」——0 是确为 0，不是缺失。
+	if r.Turnover != nil {
+		if math.IsNaN(*r.Turnover) || math.IsInf(*r.Turnover, 0) || *r.Turnover < 0 {
+			return fmt.Errorf("turnover=%v 必须是非负有限值", *r.Turnover)
+		}
+	}
+	if r.TradeDays != nil && *r.TradeDays < 0 {
+		return fmt.Errorf("trade_days=%d 不能为负", *r.TradeDays)
 	}
 	if r.VisibleAtUnixNano <= 0 {
 		return fmt.Errorf("visible_at_unix_nano=%d 缺失", r.VisibleAtUnixNano)

@@ -157,7 +157,8 @@ func TestReadBars_MinuteMapsAmountToTurnover(t *testing.T) {
 	require.Len(t, bars, 1)
 	assert.Contains(t, db.lastSQL, "market.ohlcv_minute")
 	assert.Equal(t, market.Freq1m, bars[0].Frequency)
-	assert.Equal(t, 1500.0, bars[0].Turnover)
+	require.NotNil(t, bars[0].Turnover)
+	assert.Equal(t, 1500.0, *bars[0].Turnover)
 	assert.Equal(t, visible, bars[0].VisibleAt)
 }
 

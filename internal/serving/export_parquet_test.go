@@ -100,12 +100,20 @@ func requireSameBars(t *testing.T, want, got map[string][]market.OHLCV) {
 				{"low", w.Low, g.Low},
 				{"close", w.Close, g.Close},
 				{"volume", w.Volume, g.Volume},
-				{"turnover", w.Turnover, g.Turnover},
 			} {
 				require.Equal(t, math.Float64bits(field.want), math.Float64bits(field.got),
 					"%s[%d] %s 必须逐位相等", symbol, i, field.name)
 			}
-			require.Equal(t, w.TradeDays, g.TradeDays, "%s[%d] trade_days", symbol, i)
+			// 可空两列：nil 与 0 必须各自原样读回（湖里也不许把缺折成 0）。
+			require.Equal(t, w.Turnover == nil, g.Turnover == nil, "%s[%d] turnover 的「有没有值」必须一致", symbol, i)
+			if w.Turnover != nil {
+				require.Equal(t, math.Float64bits(*w.Turnover), math.Float64bits(*g.Turnover),
+					"%s[%d] turnover 必须逐位相等", symbol, i)
+			}
+			require.Equal(t, w.TradeDays == nil, g.TradeDays == nil, "%s[%d] trade_days 的「有没有值」必须一致", symbol, i)
+			if w.TradeDays != nil {
+				require.Equal(t, *w.TradeDays, *g.TradeDays, "%s[%d] trade_days", symbol, i)
+			}
 			require.Equal(t, w.Frequency, g.Frequency, "%s[%d] frequency", symbol, i)
 			require.True(t, w.VisibleAt.Equal(g.VisibleAt), "%s[%d] visible_at", symbol, i)
 		}

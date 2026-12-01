@@ -26,6 +26,72 @@ func TestRealFixtureIntegrity(t *testing.T) {
 	}
 }
 
+// TestParquetRoundTripKeepsMissingTurnover 钉住 schema v2 的核心承诺：
+// **「缺成交额」写进湖里仍是「缺」，读回来还是 nil**，不会变成 0；
+// 而显式 0 读回来仍是「非 nil 的 0」。两行的内容 hash 也因此不同。
+func TestParquetRoundTripKeepsMissingTurnover(t *testing.T) {
+	base := loadRealRows(t, 1)[0]
+	missing := base
+	missing.Symbol = "000001.SZ"
+	missing.Turnover = nil
+	missing.TradeDays = nil
+	explicitZero := base
+	explicitZero.Symbol = "600000.SH"
+	explicitZero.Turnover = lakeF64Ptr(0)
+	explicitZero.TradeDays = lakeI64Ptr(0)
+
+	root := t.TempDir()
+	manifest, err := NewWriter(root).Write(Snapshot{
+		SchemaVersion: SchemaVersion,
+		Dataset:       realDataset,
+		Rows:          []Row{missing, explicitZero},
+	})
+	if err != nil {
+		t.Fatalf("写缺成交额的快照失败（缺是合法源端行为，不是坏行）: %v", err)
+	}
+	read, err := ReadHeap(manifestPathOf(root, manifest))
+	if err != nil {
+		t.Fatalf("读回失败: %v", err)
+	}
+	bySymbol := map[string]Row{}
+	for _, row := range read.Rows {
+		bySymbol[row.Symbol] = row
+	}
+	gotMissing, ok := bySymbol["000001.SZ"]
+	if !ok {
+		t.Fatalf("缺成交额的行没有读回: %+v", read.Rows)
+	}
+	if gotMissing.Turnover != nil {
+		t.Fatalf("缺成交额读回变成了 %v（必须仍是 nil，不许折 0）", *gotMissing.Turnover)
+	}
+	if gotMissing.TradeDays != nil {
+		t.Fatalf("缺交易日数读回变成了 %v（必须仍是 nil）", *gotMissing.TradeDays)
+	}
+	gotZero, ok := bySymbol["600000.SH"]
+	if !ok {
+		t.Fatalf("显式 0 的行没有读回: %+v", read.Rows)
+	}
+	if gotZero.Turnover == nil || *gotZero.Turnover != 0 {
+		t.Fatalf("显式成交额 0 必须保持为「非 nil 的 0」，得到 %v", gotZero.Turnover)
+	}
+
+	// 缺 与 0 必须是两个内容身份：把缺的那行改成显式 0，内容 hash 必须变。
+	zeroed := missing
+	zeroed.Turnover = lakeF64Ptr(0)
+	zeroed.TradeDays = lakeI64Ptr(0)
+	missingHash, err := contentHash(SchemaVersion, realDataset, []Row{missing})
+	if err != nil {
+		t.Fatalf("求缺失行 hash 失败: %v", err)
+	}
+	zeroHash, err := contentHash(SchemaVersion, realDataset, []Row{zeroed})
+	if err != nil {
+		t.Fatalf("求零值行 hash 失败: %v", err)
+	}
+	if missingHash == zeroHash {
+		t.Fatalf("缺成交额与成交额 0 算出了同一个内容 hash %s（两者必须可分）", missingHash)
+	}
+}
+
 // TestParquetRoundTrip 是 `E-V04-1` 的主判据：写 → 读 → 再写，内容 hash 稳定，
 // manifest 行数与 Parquet 行数一致，读回的行与写入的行逐字节相等。
 func TestParquetRoundTrip(t *testing.T) {
@@ -141,12 +207,15 @@ func TestParquetRoundTrip(t *testing.T) {
 
 // TestSchemaMismatch 是 D-01 的具名用例：schema 版本不符时写侧拒绝且**不落文件**，
 // 读侧遇到不认识的版本同样拒绝（不做兼容映射）。
+//
+// 毒药版本取 `v1`：它在 2026-12-01 的 `DATA-OHLCV-NULLABLE-FIELDS` 里被升成 `v2`
+// （成交额/交易日数改 OPTIONAL），所以「拿旧版本写」正是最真实的不兼容场景。
 func TestSchemaMismatch(t *testing.T) {
 	rows := loadRealRows(t, 10)
 	root := t.TempDir()
 
 	_, err := NewWriter(root).Write(Snapshot{
-		SchemaVersion: "v2",
+		SchemaVersion: "v1",
 		Dataset:       realDataset,
 		Rows:          rows,
 	})
@@ -161,15 +230,15 @@ func TestSchemaMismatch(t *testing.T) {
 		t.Fatalf("schema 不符仍然落了文件: %v", entries)
 	}
 
-	// 读侧：用一个接受 v2 的 writer 写出，v1 的读面必须拒绝
+	// 读侧：用一个接受 v1 的 writer 写出，v2 的读面必须拒绝
 	v2Root := t.TempDir()
-	manifest, err := NewWriter(v2Root, WithSchemaVersion("v2")).Write(Snapshot{
-		SchemaVersion: "v2",
+	manifest, err := NewWriter(v2Root, WithSchemaVersion("v1")).Write(Snapshot{
+		SchemaVersion: "v1",
 		Dataset:       realDataset,
 		Rows:          rows,
 	})
 	if err != nil {
-		t.Fatalf("v2 写失败: %v", err)
+		t.Fatalf("v1 写失败: %v", err)
 	}
 	if _, err := ReadHeap(manifestPathOf(v2Root, manifest)); !errors.Is(err, ErrSchemaMismatch) {
 		t.Fatalf("读侧未按 schema 不符拒绝: %v", err)
@@ -199,8 +268,9 @@ func TestWriteRejectsInvalidSnapshot(t *testing.T) {
 		{"价格为 Inf", func(s *Snapshot) { s.Rows[0].High = math.Inf(1) }, ErrInvalidRow},
 		{"high 小于 low", func(s *Snapshot) { s.Rows[0].High = s.Rows[0].Low - 1 }, ErrInvalidRow},
 		{"负成交量", func(s *Snapshot) { s.Rows[0].Volume = -1 }, ErrInvalidRow},
-		{"负成交额", func(s *Snapshot) { s.Rows[0].Turnover = -1 }, ErrInvalidRow},
-		{"负交易日数", func(s *Snapshot) { s.Rows[0].TradeDays = -1 }, ErrInvalidRow},
+		{"负成交额", func(s *Snapshot) { s.Rows[0].Turnover = lakeF64Ptr(-1) }, ErrInvalidRow},
+		{"负交易日数", func(s *Snapshot) { s.Rows[0].TradeDays = lakeI64Ptr(-1) }, ErrInvalidRow},
+		{"成交额 NaN", func(s *Snapshot) { s.Rows[0].Turnover = lakeF64Ptr(math.NaN()) }, ErrInvalidRow},
 		{"缺知识时间", func(s *Snapshot) { s.Rows[0].VisibleAtUnixNano = 0 }, ErrInvalidRow},
 	}
 	for _, tc := range cases {

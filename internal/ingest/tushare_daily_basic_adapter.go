@@ -192,7 +192,9 @@ func dailyBasicDateRange(req FetchRequest) (time.Time, time.Time, error) {
 
 // derefOrNil 把可空数值列转成 wire 值：nil → nil（缺失可见），非 nil →
 // float64。缺失≠0 在 adapter 出口也要可见——不拿 0 顶包。
-func derefOrNil(v *float64) interface{} {
+// derefOrNil 把指针载荷折成「有值 = 值 / 无值 = nil」：写面见到 nil 即写 NULL，
+// 不会把「未披露」折成 0（`DATA-OHLCV-NULLABLE-FIELDS` 的写面口径）。
+func derefOrNil[T any](v *T) interface{} {
 	if v == nil {
 		return nil
 	}

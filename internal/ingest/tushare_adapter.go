@@ -141,8 +141,8 @@ func (a *TushareAdapter) fetchDaily(ctx context.Context, req FetchRequest) (*Fet
 					"low":        b.Low,
 					"close":      b.Close,
 					"volume":     b.Volume,
-					"turnover":   b.Turnover,
-					"trade_days": b.TradeDays,
+					"turnover":   derefOrNil(b.Turnover),
+					"trade_days": derefOrNil(b.TradeDays),
 				},
 			})
 		}

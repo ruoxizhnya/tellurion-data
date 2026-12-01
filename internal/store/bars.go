@@ -26,6 +26,10 @@ import (
 // 的行说成「当天收盘就可见」——正是前视方向。
 //
 // 需要 PIT 过滤的调用方走 `ReadBarsAsOf`（供给面的唯一读法）。
+//
+// **成交额 / 交易日数的缺失是合法源端行为**（`DATA-OHLCV-NULLABLE-FIELDS`）：
+// 两列直接扫进指针，`NULL` ⇒ `nil`。这里**不许**写 `COALESCE(turnover, 0)`：
+// 那会把「源端未披露」改写成「成交额确为 0」，下游再也分不出来。
 func (s *Store) ReadBars(ctx context.Context, symbols []string, from, to time.Time, frequency market.Frequency) ([]market.OHLCV, error) {
 	if len(symbols) == 0 {
 		return nil, nil

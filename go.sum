@@ -91,6 +91,8 @@ github.com/rogpeppe/go-internal v1.6.1 h1:/FiVV8dS/e+YqF2JvO3yXRFbBLTIuSDkuC7aBO
 github.com/rogpeppe/go-internal v1.6.1/go.mod h1:xXDCJY+GAPziupqXw64V24skbSoqbTEfhy4qGm1nDQc=
 github.com/ruoxizhnya/tellurion-contracts v0.17.0 h1:xzHvq6hAzf2lsKP4sHIEN5Nx8a30DEorLIkQHT7xLqg=
 github.com/ruoxizhnya/tellurion-contracts v0.17.0/go.mod h1:F8trdn54YaEx1/gRsDpZ/aLX7XZycyB5o5N2OgOHaSA=
+github.com/ruoxizhnya/tellurion-contracts v0.20.0 h1:OcyweH3wvd3qtRlX98MHX+e46dIWdxCDgw9kayOFABs=
+github.com/ruoxizhnya/tellurion-contracts v0.20.0/go.mod h1:F8trdn54YaEx1/gRsDpZ/aLX7XZycyB5o5N2OgOHaSA=
 github.com/ruoxizhnya/tellurion-kit v0.5.0 h1:VBmlHyyJUP1Tk+VrOwEv80hHBs08k1+ht5MaBxMHbNA=
 github.com/ruoxizhnya/tellurion-kit v0.5.0/go.mod h1:wPrCbNjrh3/qsTAg8lc0yLRb1aZMQtA80ErbjhJHxGk=
 github.com/stretchr/objx v0.1.0/go.mod h1:HFkY916IF+rwdDfMAkV7OtwuqBVzrE8GR6GFx+wExME=

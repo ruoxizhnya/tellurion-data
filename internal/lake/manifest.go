@@ -30,7 +30,11 @@ import (
 //
 // 口径：行结构（列集 / 列类型 / 列含义）任何变化都必须升版本；历史文件不重写，
 // 读面按 manifest 里的 schema_version 判兼容，不兼容即拒绝——不允许「读一半猜一半」。
-const SchemaVersion = "v1"
+//
+// v2（2026-12-01，`DATA-OHLCV-NULLABLE-FIELDS`）：`turnover` / `trade_days` 两列由
+// REQUIRED 改 OPTIONAL（Go 侧指针）。v1 靠「写 0」表达缺失，与「确为 0」同形，
+// 下游无从分辨；v1 文件按上面的口径**显式拒绝**，不做「NULL 读成 0」的降级。
+const SchemaVersion = "v2"
 
 // 分区目录下的两种文件：内容寻址的数据文件与它的 manifest。
 const (
@@ -69,17 +73,21 @@ var (
 // `trade_date` 是交易日（ISO 日期串 `YYYY-MM-DD`），`visible_at_unix_nano`
 // 是知识时间（UTC 纳秒）。行在写之前按 (trade_date, symbol, visible_at) 排序，
 // 内容 hash 只认排序后的序列。
+//
+// `Turnover` / `TradeDays` 是**指针（Parquet OPTIONAL，schema v2）**：nil = 源端
+// 未披露（缺成交额是合法源端行为），0 = 确为 0。两者在内容 hash 里也不同形
+// （`null` vs `0`）—— 湖里也不许把「不知道」写成 0。
 type Row struct {
-	Symbol            string  `parquet:"symbol" json:"symbol"`
-	TradeDate         string  `parquet:"trade_date" json:"trade_date"`
-	Open              float64 `parquet:"open" json:"open"`
-	High              float64 `parquet:"high" json:"high"`
-	Low               float64 `parquet:"low" json:"low"`
-	Close             float64 `parquet:"close" json:"close"`
-	Volume            float64 `parquet:"volume" json:"volume"`
-	Turnover          float64 `parquet:"turnover" json:"turnover"`
-	TradeDays         int64   `parquet:"trade_days" json:"trade_days"`
-	VisibleAtUnixNano int64   `parquet:"visible_at_unix_nano" json:"visible_at_unix_nano"`
+	Symbol            string   `parquet:"symbol" json:"symbol"`
+	TradeDate         string   `parquet:"trade_date" json:"trade_date"`
+	Open              float64  `parquet:"open" json:"open"`
+	High              float64  `parquet:"high" json:"high"`
+	Low               float64  `parquet:"low" json:"low"`
+	Close             float64  `parquet:"close" json:"close"`
+	Volume            float64  `parquet:"volume" json:"volume"`
+	Turnover          *float64 `parquet:"turnover,optional" json:"turnover"`
+	TradeDays         *int64   `parquet:"trade_days,optional" json:"trade_days"`
+	VisibleAtUnixNano int64    `parquet:"visible_at_unix_nano" json:"visible_at_unix_nano"`
 }
 
 // VisibleAt 返回知识时间（UTC）。写侧把它折成纳秒，读侧还原成时间类型。

@@ -63,9 +63,14 @@ func Aggregate(bars []market.OHLCV, target market.Frequency) ([]market.OHLCV, er
 	})
 
 	type acc struct {
-		open, close      float64
-		high, low        float64
-		volume, turnover float64
+		open, close float64
+		high, low   float64
+		volume      float64
+		// turnover 是**已知子 bar 的合计**，turnoverKnown 记录本 bucket 内是否
+		// 每根子 bar 都披露了成交额。任一根缺失 ⇒ 聚合结果整体判为 nil
+		// （partial sum 会把「不知道」伪装成一个偏小的确数）。
+		turnover      float64
+		turnoverKnown bool
 	}
 	type bucketKey struct {
 		symbol string
@@ -90,7 +95,12 @@ func Aggregate(bars []market.OHLCV, target market.Frequency) ([]market.OHLCV, er
 		k := bucketKey{symbol: b.Symbol, start: start}
 		a, ok := buckets[k]
 		if !ok {
-			buckets[k] = &acc{open: b.Open, close: b.Close, high: b.High, low: b.Low, volume: b.Volume, turnover: b.Turnover}
+			buckets[k] = &acc{
+				open: b.Open, close: b.Close, high: b.High, low: b.Low,
+				volume:        b.Volume,
+				turnover:      valueOrZero(b.Turnover),
+				turnoverKnown: b.Turnover != nil,
+			}
 			keys = append(keys, k)
 			continue
 		}
@@ -103,7 +113,11 @@ func Aggregate(bars []market.OHLCV, target market.Frequency) ([]market.OHLCV, er
 			a.low = b.Low
 		}
 		a.volume += b.Volume
-		a.turnover += b.Turnover
+		if b.Turnover == nil {
+			a.turnoverKnown = false
+			continue
+		}
+		a.turnover += *b.Turnover
 	}
 
 	out := make([]market.OHLCV, 0, len(keys))
@@ -117,10 +131,14 @@ func Aggregate(bars []market.OHLCV, target market.Frequency) ([]market.OHLCV, er
 			Low:      a.low,
 			Close:    a.close,
 			Volume:   a.volume,
-			Turnover: a.turnover,
-			// TradeDays 不填（0）：聚合 bar 不发明日线语义；
+			Turnover: nil,
+			// TradeDays 保持 nil：聚合 bar 不发明日线语义（0 会被读成「上市首日」）；
 			// LimitUp/LimitDown 不推导（需日线参考价，属消费侧）。
 			Frequency: target,
+		}
+		if a.turnoverKnown {
+			sum := a.turnover
+			bar.Turnover = &sum
 		}
 		if target == market.Freq15m {
 			bar.VisibleAt = market.IntradayVisibleAt(k.start, bucketMinutes)
@@ -131,6 +149,15 @@ func Aggregate(bars []market.OHLCV, target market.Frequency) ([]market.OHLCV, er
 	}
 	sortBars(out)
 	return out, nil
+}
+
+// valueOrZero 只用于**累加器初值**：nil 的贡献是 0，但「是否披露」由
+// 单独的 turnoverKnown 记着，最终结果仍是 nil，不会把缺写成 0。
+func valueOrZero(v *float64) float64 {
+	if v == nil {
+		return 0
+	}
+	return *v
 }
 
 // bucketStart15m 返回 1m bar 所属 15m bucket 的起点（Asia/Shanghai 时刻）。

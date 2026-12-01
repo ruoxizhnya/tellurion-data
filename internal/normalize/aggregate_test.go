@@ -22,7 +22,7 @@ func minuteBar(symbol string, start time.Time, o, h, l, c, volume, turnover floa
 		Low:       l,
 		Close:     c,
 		Volume:    volume,
-		Turnover:  turnover,
+		Turnover:  &turnover,
 		Frequency: market.Freq1m,
 		VisibleAt: market.IntradayVisibleAt(start, 1),
 	}
@@ -47,7 +47,8 @@ func TestAggregate15m_OpenHighLowCloseAndTotals(t *testing.T) {
 	require.Equal(t, 9.0, bar.Low)
 	require.Equal(t, 12.5, bar.Close, "close = last bar's close in time order")
 	require.Equal(t, 600.0, bar.Volume)
-	require.Equal(t, 6000.0, bar.Turnover)
+	require.NotNil(t, bar.Turnover, "子 bar 都披露了成交额 ⇒ 聚合结果可判")
+	require.Equal(t, 6000.0, *bar.Turnover)
 	require.Equal(t, market.Freq15m, bar.Frequency)
 	require.True(t, bar.VisibleAt.Equal(sh(9, 45, 0)), "15m bar is visible at bucket end")
 }

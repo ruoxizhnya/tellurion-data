@@ -37,7 +37,7 @@ func identityMetadata(calendar []time.Time) Metadata {
 func lakeRowsOfState(bars []market.OHLCV) []lake.Row {
 	rows := make([]lake.Row, 0, len(bars))
 	for _, b := range bars {
-		rows = append(rows, lake.Row{
+		row := lake.Row{
 			Symbol:            b.Symbol,
 			TradeDate:         b.Date.UTC().Format("2006-01-02"),
 			Open:              b.Open,
@@ -45,10 +45,18 @@ func lakeRowsOfState(bars []market.OHLCV) []lake.Row {
 			Low:               b.Low,
 			Close:             b.Close,
 			Volume:            b.Volume,
-			Turnover:          b.Turnover,
-			TradeDays:         int64(b.TradeDays),
 			VisibleAtUnixNano: b.VisibleAt.UnixNano(),
-		})
+		}
+		// 可空列：nil 原样保留（缺 ≠ 0），非 nil 另存一份。
+		if b.Turnover != nil {
+			v := *b.Turnover
+			row.Turnover = &v
+		}
+		if b.TradeDays != nil {
+			v := int64(*b.TradeDays)
+			row.TradeDays = &v
+		}
+		rows = append(rows, row)
 	}
 	return rows
 }

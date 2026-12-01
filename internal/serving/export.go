@@ -398,6 +398,8 @@ func lakeRowsForExport(bars map[string][]market.OHLCV) ([]lake.Row, error) {
 			if bar.Symbol != "" && bar.Symbol != symbol {
 				return nil, fmt.Errorf("%w: %s 序列里出现 %s 的 bar", ErrInvalidParameter, symbol, bar.Symbol)
 			}
+			// 缺成交额 / 缺交易日数原样保留成 nil（湖行 schema v2 的 OPTIONAL 列），
+			// **不许**在这里折成 0：折了就等于把「源端没披露」改写成「确为 0」。
 			rows = append(rows, lake.Row{
 				Symbol:            symbol,
 				TradeDate:         date.Format(identityDateLayout),
@@ -406,8 +408,8 @@ func lakeRowsForExport(bars map[string][]market.OHLCV) ([]lake.Row, error) {
 				Low:               bar.Low,
 				Close:             bar.Close,
 				Volume:            bar.Volume,
-				Turnover:          bar.Turnover,
-				TradeDays:         int64(bar.TradeDays),
+				Turnover:          copyPtr(bar.Turnover),
+				TradeDays:         int64Ptr(bar.TradeDays),
 				VisibleAtUnixNano: bar.VisibleAt.UnixNano(),
 			})
 		}
@@ -434,8 +436,8 @@ func barsFromLakeRows(rows []lake.Row, frequency string) (map[string][]market.OH
 			Low:       row.Low,
 			Close:     row.Close,
 			Volume:    row.Volume,
-			Turnover:  row.Turnover,
-			TradeDays: int(row.TradeDays),
+			Turnover:  copyPtr(row.Turnover),
+			TradeDays: intPtr(row.TradeDays),
 			Frequency: market.Frequency(frequency),
 			VisibleAt: row.VisibleAt(),
 		})
@@ -479,6 +481,8 @@ func sortLakeRows(rows []lake.Row) {
 }
 
 // sameLakeRow 逐字段比较（浮点按 IEEE-754 位模式，`-0.0` 与 `0.0` 也能判出差异）。
+//
+// 两个可空列先比「有没有值」再比值：nil 与 0 不是同一个事实。
 func sameLakeRow(a, b lake.Row) bool {
 	return a.Symbol == b.Symbol &&
 		a.TradeDate == b.TradeDate &&
@@ -487,9 +491,50 @@ func sameLakeRow(a, b lake.Row) bool {
 		math.Float64bits(a.Low) == math.Float64bits(b.Low) &&
 		math.Float64bits(a.Close) == math.Float64bits(b.Close) &&
 		math.Float64bits(a.Volume) == math.Float64bits(b.Volume) &&
-		math.Float64bits(a.Turnover) == math.Float64bits(b.Turnover) &&
-		a.TradeDays == b.TradeDays &&
+		sameF64Ptr(a.Turnover, b.Turnover) &&
+		sameI64Ptr(a.TradeDays, b.TradeDays) &&
 		a.VisibleAtUnixNano == b.VisibleAtUnixNano
+}
+
+// sameF64Ptr / sameI64Ptr：nil 只与 nil 相等，非 nil 再按值比。
+func sameF64Ptr(a, b *float64) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return math.Float64bits(*a) == math.Float64bits(*b)
+}
+
+func sameI64Ptr(a, b *int64) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
+}
+
+// copyPtr / intPtr / int64Ptr 是可空列的搬运工具：nil 原样返回，非 nil 另存一份，
+// 避免湖行与 bar 共享同一块内存（改一处会影响另一处）。
+func copyPtr(v *float64) *float64 {
+	if v == nil {
+		return nil
+	}
+	x := *v
+	return &x
+}
+
+func intPtr(v *int64) *int {
+	if v == nil {
+		return nil
+	}
+	x := int(*v)
+	return &x
+}
+
+func int64Ptr(v *int) *int64 {
+	if v == nil {
+		return nil
+	}
+	x := int64(*v)
+	return &x
 }
 
 // normalizeExportFormat 只做「空 = json、大小写/空白归一、其余拒绝」。
