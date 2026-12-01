@@ -80,6 +80,12 @@ type SourceModule struct {
 	Name string
 	// Factory 在挂载时被调用一次。
 	Factory ModuleFactory
+	// WriteSpecs 声明本模块要写的**新**数据类型（DATA-WRITE-SPEC-REGISTRY）。
+	//
+	// 只描述形状（表 / 列 / PK / 数值列 / 日期列），**不含建表**：表必须在
+	// `internal/schema` 的 DDL 里登记且属于可写 A 集，否则挂载期就拒。
+	// 已由内置 connector 服务的 data_type 不许再声明（避免两套形状抢同一类型）。
+	WriteSpecs []WriteSpec
 }
 
 var (
@@ -176,6 +182,12 @@ func Mount(transports Transports, cfg MountConfig) (*Registry, error) {
 		built[name] = adapter
 	}
 
+	// 写面形状声明：挂载期校验（结构 + 表已登记且在 A 集 + 不许覆盖内置类型），
+	// 通过后挂到注册表上，由装配层交给写面（DATA-WRITE-SPEC-REGISTRY）。
+	if err := attachWriteSpecs(reg, order, known, built); err != nil {
+		return nil, err
+	}
+
 	if len(cfg.Order) == 0 {
 		return reg, nil
 	}
@@ -194,6 +206,56 @@ func Mount(transports Transports, cfg MountConfig) (*Registry, error) {
 		toggle.SetEnabled(false)
 	}
 	return reg, nil
+}
+
+// attachWriteSpecs 校验挂载期声明并挂到注册表上。
+//
+// 三条硬规则：
+//   - 结构自洽（PK / Numeric / DateColumns ⊆ Columns，表已登记且在 A 集）；
+//   - 不许抢内置 connector 已经服务的 data_type（同一个类型两套写面形状，
+//     谁生效取决于调用顺序——那种歧义比拒绝启动危险得多）；
+//   - 同一 data_type 不许被两个外部模块同时声明。
+func attachWriteSpecs(reg *Registry, order []string, known map[string]SourceModule, built map[string]DataSourceAdapter) error {
+	builtinNames := make(map[string]bool)
+	for _, m := range builtinModules() {
+		builtinNames[m.Name] = true
+	}
+	builtinTypes := make(map[string]string)
+	for name, adapter := range built {
+		if !builtinNames[name] {
+			continue
+		}
+		for _, dataType := range adapter.SupportedTypes() {
+			builtinTypes[dataType] = name
+		}
+	}
+
+	claimed := make(map[string]string)
+	var specs []WriteSpec
+	for _, name := range order {
+		module := known[name]
+		if len(module.WriteSpecs) == 0 {
+			continue
+		}
+		if err := validateWriteSpecs(name, module.WriteSpecs); err != nil {
+			return err
+		}
+		for _, spec := range module.WriteSpecs {
+			dataType := strings.TrimSpace(spec.DataType)
+			if owner, ok := builtinTypes[dataType]; ok {
+				return fmt.Errorf("%w: module %q declares data_type %q which builtin connector %q already serves",
+					ErrWriteSpecInvalid, name, dataType, owner)
+			}
+			if owner, ok := claimed[dataType]; ok {
+				return fmt.Errorf("%w: data_type %q declared by both %q and %q", ErrWriteSpecInvalid, dataType, owner, name)
+			}
+			claimed[dataType] = name
+			spec.DataType = dataType
+			specs = append(specs, spec)
+		}
+	}
+	reg.setWriteSpecs(specs)
+	return nil
 }
 
 // allModules 返回内置 + 外部模块的全集，并建出名字索引。

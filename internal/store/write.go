@@ -87,6 +87,8 @@ type WriteDB interface {
 type Writer struct {
 	db     WriteDB
 	prefix string
+	// specs 是模块声明的新 data_type 形状（`SetWriteSpecs` 注入）。
+	specs map[string]writeSpec
 }
 
 // NewWriter 构造写面。prefix 口径与 `New` 一致（空串 = public）。
@@ -260,6 +262,15 @@ func (w *Writer) specFor(dataType string) (writeSpec, error) {
 	if table, ok := writeExcludedTypes[dataType]; ok {
 		class, _ := schema.GateClassFor(table)
 		return writeSpec{}, fmt.Errorf("%w: %s maps to %s (gate class %q)", ErrWriteTableNotInASet, dataType, table, class)
+	}
+	// 模块声明的新 data_type（DATA-WRITE-SPEC-REGISTRY）：与内置映射同一条三集合门。
+	// 没有声明就走到最后一行——「未声明」不等于「放行」。
+	if spec, ok := w.specs[dataType]; ok {
+		class, known := schema.GateClassFor(spec.Table)
+		if !known || class != schema.GateClassA {
+			return writeSpec{}, fmt.Errorf("%w: %s maps to %s (gate class %q)", ErrWriteTableNotInASet, dataType, spec.Table, class)
+		}
+		return spec, nil
 	}
 	return writeSpec{}, fmt.Errorf("%w: %q", ErrUnmappedDataType, dataType)
 }

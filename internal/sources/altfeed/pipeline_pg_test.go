@@ -202,59 +202,159 @@ func TestAcceptance_UndisclosedTurnoverLandsAsNullAndTheReadFaceRejectsIt(t *tes
 	assert.Contains(t, err.Error(), "read daily bars")
 }
 
-// 反证钉子（本次验收的核心结论）：**新数据类型**仍然写死在核心。
-//
-// 这里的源完全按挂载面办事（登记 + 配置 + 声明），挂载、取数、闸门全过；
-// 卡住它的是 `store.writeSpecs` —— 那张 `data_type → 表/列/PK` 的硬编码表。
-// 报错是 `ErrUnmappedDataType`，不是「源写错了」。
-func TestAcceptance_NewDataTypeIsStillHardcodedInTheWriteFace(t *testing.T) {
+// 验收（DATA-WRITE-SPEC-REGISTRY）：新 data_type **在模块声明了 WriteSpec 之后
+// 必须能正常写入**。这是这次改造的验收标准——挂载面该做的（登记、声明、取数、
+// 过闸门）加上写面形状声明，全链没有一行核心映射表需要改。
+func TestAcceptance_DeclaredNewDataTypeWritesThrough(t *testing.T) {
 	s := newScratch(t)
-
-	var once sync.Once
-	var regErr error
-	once.Do(func() {
-		regErr = ingest.RegisterModule(ingest.SourceModule{
-			Name:    "altfeed_probe",
-			Factory: func(ingest.MountContext) (ingest.DataSourceAdapter, error) { return newProbeAdapter(), nil },
-		})
-	})
-	if regErr != nil {
-		require.ErrorIs(t, regErr, ingest.ErrModuleAlreadyRegistered, "登记只允许撞重名（同进程重复跑用例）")
-	}
+	registerProbeModules(t)
 
 	cfg, err := ingest.ParseMountConfig([]string{
 		"DATA_SOURCES=altfeed_probe",
 		"DATA_SOURCE_ALTFEED_PROBE_ENABLED=true",
 	})
-	require.NoError(t, err, "配置解析认这个模块，说明登记面是通的")
+	require.NoError(t, err)
 	reg, err := assembly.Mount(ingest.Transports{}, cfg)
-	require.NoError(t, err, "挂载面接受一个全新 data_type 的源")
+	require.NoError(t, err, "挂载期校验必须接受一条形状自洽的声明")
 
 	runner := syncjob.NewRunner(assembly.Pipeline(reg, s.writer, nil))
-	_, err = runJob(t, runner, probeDataType, []string{"600002.SH"})
+	res, err := runJob(t, runner, probeDataType, []string{"600002.SH"})
+	require.NoError(t, err, "声明了 WriteSpec 的新 data_type 必须能正常写入")
+	assert.Equal(t, 2, res.Fetched)
+	assert.Equal(t, 2, res.Persisted)
+
+	var rows int
+	require.NoError(t, s.pool.QueryRow(context.Background(),
+		"SELECT COUNT(*) FROM "+s.name+".ohlcv_daily_qfq WHERE symbol = '600002.SH'").Scan(&rows))
+	assert.Equal(t, 2, rows, "新 data_type 的行必须真的落在声明的那张表里")
+
+	// 启动期带库校验：DDL 已应用后，声明的表 / 列 / 类型都必须对得上。
+	specs := assembly.WriteSpecs(reg)
+	require.NoError(t, store.ValidateWriteSpecs(context.Background(), store.PoolQuerier(s.pool), s.name, specs))
+}
+
+// 反向用例：**只登记不声明**仍然 `ErrUnmappedDataType`。
+//
+// 这条防的是「不声明就默认放行」——那会把「谁都能写任何表」变成默认。
+func TestAcceptance_UndeclaredNewDataTypeStillRejected(t *testing.T) {
+	s := newScratch(t)
+	registerProbeModules(t)
+
+	cfg, err := ingest.ParseMountConfig([]string{
+		"DATA_SOURCES=altfeed_nospec",
+		"DATA_SOURCE_ALTFEED_NOSPEC_ENABLED=true",
+	})
+	require.NoError(t, err)
+	reg, err := assembly.Mount(ingest.Transports{}, cfg)
+	require.NoError(t, err, "不声明 WriteSpec 不影响挂载（声明面与写面形状是两件事）")
+
+	runner := syncjob.NewRunner(assembly.Pipeline(reg, s.writer, nil))
+	_, err = runJob(t, runner, noSpecDataType, []string{"600003.SH"})
 	require.Error(t, err)
-	assert.ErrorIs(t, err, store.ErrUnmappedDataType,
-		"新 data_type 撞的是写面的硬编码映射表，不是挂载面")
-	assert.Contains(t, err.Error(), probeDataType)
+	assert.ErrorIs(t, err, store.ErrUnmappedDataType, "未声明的 data_type 不许默认放行")
+	assert.Contains(t, err.Error(), noSpecDataType)
 }
 
-// —— 反证用的「新 data_type」模块 ——
+// 启动期带库校验的四种失败面：表不存在 / 列不存在 / 数值列类型不对 / 日期列类型不对。
+func TestAcceptance_WriteSpecDatabaseValidationRejectsDrift(t *testing.T) {
+	s := newScratch(t)
+	q := store.PoolQuerier(s.pool)
+	ctx := context.Background()
 
-const probeDataType = "altfeed_probe_daily"
+	good := store.WriteSpec{
+		DataType:    probeDataType,
+		Table:       "ohlcv_daily_qfq",
+		Columns:     []string{"symbol", "trade_date", "close"},
+		PK:          []string{"symbol", "trade_date"},
+		Numeric:     []string{"close"},
+		DateColumns: []string{"trade_date"},
+	}
+	require.NoError(t, store.ValidateWriteSpecs(ctx, q, s.name, []store.WriteSpec{good}))
 
-// probeAdapter 只实现接入面要求的那 9 个方法 + 4 个注册方法，不碰任何核心
-// 逻辑：它证明「源这一侧该做的都做了，仍然会被写面挡下」。
-type probeAdapter struct{ ingest.AdapterBase }
+	missingTable := good
+	missingTable.Table = "no_such_table"
+	err := store.ValidateWriteSpecs(ctx, q, s.name, []store.WriteSpec{missingTable})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "does not exist")
 
-func newProbeAdapter() *probeAdapter {
-	return &probeAdapter{AdapterBase: ingest.NewAdapterBase("altfeed_probe", true)}
+	missingColumn := good
+	missingColumn.Columns = []string{"symbol", "trade_date", "no_such_column"}
+	missingColumn.Numeric = []string{"no_such_column"}
+	err = store.ValidateWriteSpecs(ctx, q, s.name, []store.WriteSpec{missingColumn})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "does not exist on")
+
+	wrongNumeric := good
+	wrongNumeric.Columns = []string{"symbol", "trade_date", "close"}
+	wrongNumeric.Numeric = []string{"symbol"}
+	err = store.ValidateWriteSpecs(ctx, q, s.name, []store.WriteSpec{wrongNumeric})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "numeric column")
+
+	wrongDate := good
+	wrongDate.DateColumns = []string{"close"}
+	err = store.ValidateWriteSpecs(ctx, q, s.name, []store.WriteSpec{wrongDate})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "date column")
 }
 
-func (a *probeAdapter) SupportedTypes() []string { return []string{probeDataType} }
+// —— 验收用的两个「新 data_type」模块 ——
+
+const (
+	probeDataType   = "altfeed_probe_daily"
+	noSpecDataType  = "altfeed_nospec_daily"
+	probeModuleName = "altfeed_probe"
+	noSpecModule    = "altfeed_nospec"
+)
+
+var probeRegisterOnce sync.Once
+
+// registerProbeModules 只登记一次（同进程重复跑用例时不许撞重名报错）。
+func registerProbeModules(t *testing.T) {
+	t.Helper()
+	var regErr error
+	probeRegisterOnce.Do(func() {
+		regErr = ingest.RegisterModule(ingest.SourceModule{
+			Name: probeModuleName,
+			Factory: func(ingest.MountContext) (ingest.DataSourceAdapter, error) {
+				return newProbeAdapter(probeModuleName, probeDataType), nil
+			},
+			WriteSpecs: []ingest.WriteSpec{{
+				DataType:    probeDataType,
+				Table:       "ohlcv_daily_qfq",
+				Columns:     []string{"symbol", "trade_date", "open", "high", "low", "close", "volume", "visible_at"},
+				PK:          []string{"symbol", "trade_date"},
+				Numeric:     []string{"open", "high", "low", "close", "volume"},
+				DateColumns: []string{"trade_date"},
+			}},
+		})
+		if regErr == nil {
+			regErr = ingest.RegisterModule(ingest.SourceModule{
+				Name: noSpecModule,
+				Factory: func(ingest.MountContext) (ingest.DataSourceAdapter, error) {
+					return newProbeAdapter(noSpecModule, noSpecDataType), nil
+				},
+			})
+		}
+	})
+	require.NoError(t, regErr)
+}
+
+// probeAdapter 只实现接入面要求的那 12 个方法，不碰任何核心逻辑。
+type probeAdapter struct {
+	ingest.AdapterBase
+	dataType string
+}
+
+func newProbeAdapter(name, dataType string) *probeAdapter {
+	return &probeAdapter{AdapterBase: ingest.NewAdapterBase(name, true), dataType: dataType}
+}
+
+func (a *probeAdapter) SupportedTypes() []string { return []string{a.dataType} }
 
 func (a *probeAdapter) Declarations() []ingest.ConnectorDeclaration {
 	return []ingest.ConnectorDeclaration{{
-		DataType:      probeDataType,
+		DataType:      a.dataType,
 		TimeSemantics: market.VisibleAfterClose,
 		VisibleField:  ingest.VisibleFieldTradeTime,
 		Frequency:     market.FreqSpecDaily,
@@ -263,7 +363,11 @@ func (a *probeAdapter) Declarations() []ingest.ConnectorDeclaration {
 
 func (a *probeAdapter) Schema(dataType string) (ingest.DataSchema, error) {
 	return ingest.DataSchema{DataType: dataType, Fields: []ingest.SchemaField{
+		{Name: "open", Type: "float", Required: true, Unit: "yuan"},
+		{Name: "high", Type: "float", Required: true, Unit: "yuan"},
+		{Name: "low", Type: "float", Required: true, Unit: "yuan"},
 		{Name: "close", Type: "float", Required: true, Unit: "yuan"},
+		{Name: "volume", Type: "float", Required: true, Unit: "share"},
 	}}, nil
 }
 
@@ -274,11 +378,18 @@ func (a *probeAdapter) HealthCheck(context.Context) error { return nil }
 func (a *probeAdapter) Fetch(_ context.Context, req ingest.FetchRequest) (*ingest.FetchResponse, error) {
 	items := make([]ingest.DataItem, 0, 2)
 	for i := 0; i < 2; i++ {
+		base := 10.0 + float64(i)
 		items = append(items, ingest.DataItem{
 			Symbol:    req.Symbols[0],
 			TradeTime: time.Date(2026, 3, 2+i, 0, 0, 0, 0, time.UTC),
-			Data:      map[string]interface{}{"close": 10.0 + float64(i)},
+			Data: map[string]interface{}{
+				"open":   base,
+				"high":   base + 1,
+				"low":    base - 1,
+				"close":  base + 0.5,
+				"volume": 1000.0 + float64(i),
+			},
 		})
 	}
-	return &ingest.FetchResponse{Source: "altfeed_probe", Items: items, FetchedAt: time.Now().UTC()}, nil
+	return &ingest.FetchResponse{Source: a.Name(), Items: items, FetchedAt: time.Now().UTC()}, nil
 }

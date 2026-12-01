@@ -284,10 +284,13 @@ func build(authOption httpapi.Option) (*httpapi.Server, func(), error) {
 	// 降级启动（G4 ⑤）：DDL 失败不退出进程。数据端点由 availability 门
 	// 立即回 503（不逐个等连接超时），后台重试成功后自愈。
 	var schemaReady atomic.Bool
+	// mountedSpecs 在挂载之后才写入；DDL 重试成功时要拿它做启动期带库校验，
+	// 所以用指针原子发布（降级启动路径可能早于挂载完成）。
+	var mountedSpecs atomic.Pointer[[]store.WriteSpec]
 	retryCtx, stopRetry := context.WithCancel(context.Background())
 	if err := applySchema(ctx, pool); err != nil {
 		log.Printf("data-service: schema not applied yet (data endpoints stay 503, retry every %s): %v", schemaRetryInterval, err)
-		go retrySchema(retryCtx, pool, &schemaReady)
+		go retrySchema(retryCtx, pool, &schemaReady, &mountedSpecs)
 	} else {
 		schemaReady.Store(true)
 	}
@@ -376,6 +379,18 @@ func build(authOption httpapi.Option) (*httpapi.Server, func(), error) {
 		stopRetry()
 		pool.Close()
 		return nil, nil, err
+	}
+	// 写面形状声明（DATA-WRITE-SPEC-REGISTRY）：挂载期已做无库结构校验，
+	// 这里在 DDL 就绪时做带库校验（表存在 / 列存在 / 类型对得上）。
+	// 降级启动时改由 `retrySchema` 在 DDL 重放成功后补做——校验不过就不翻就绪。
+	writeSpecs := assembly.WriteSpecs(registry)
+	mountedSpecs.Store(&writeSpecs)
+	if schemaReady.Load() {
+		if err := store.ValidateWriteSpecs(ctx, store.PoolQuerier(pool), opts.MarketSchema, writeSpecs); err != nil {
+			stopRetry()
+			pool.Close()
+			return nil, nil, err
+		}
 	}
 	points, err := assembly.New(registry, writer, nil)
 	if err != nil {
@@ -613,7 +628,7 @@ func hostnameOr(fallback string) (string, error) {
 // retrySchema 在降级启动后重放本仓 DDL，成功即翻 availability 并退出。
 // 只重放 `schema.Statements()`（幂等）；不碰一次性回填（`schema.BackfillStatements()`）。
 // 受保护的约束回填随 `applySchema` 一起重跑——它本身幂等，且脏数据只告警。
-func retrySchema(ctx context.Context, pool *pgxpool.Pool, ready *atomic.Bool) {
+func retrySchema(ctx context.Context, pool *pgxpool.Pool, ready *atomic.Bool, specs *atomic.Pointer[[]store.WriteSpec]) {
 	ticker := time.NewTicker(schemaRetryInterval)
 	defer ticker.Stop()
 	for {
@@ -623,6 +638,16 @@ func retrySchema(ctx context.Context, pool *pgxpool.Pool, ready *atomic.Bool) {
 		case <-ticker.C:
 			attemptCtx, cancel := context.WithTimeout(ctx, schemaStartupTimeout)
 			err := applySchema(attemptCtx, pool)
+			if err == nil && specs != nil {
+				// 写面形状声明：DDL 就绪后必须能对上；对不上就不翻就绪
+				// （数据端点在写入前就一直是 503，不会写出错误形状）。
+				if laid := specs.Load(); laid != nil {
+					err = store.ValidateWriteSpecs(attemptCtx, store.PoolQuerier(pool), os.Getenv("DATA_MARKET_SCHEMA"), *laid)
+					if err != nil {
+						err = fmt.Errorf("write spec validation: %w", err)
+					}
+				}
+			}
 			cancel()
 			if err == nil {
 				ready.Store(true)

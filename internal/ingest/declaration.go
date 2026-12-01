@@ -104,6 +104,8 @@ type Registry struct {
 	mu         sync.RWMutex
 	connectors map[string]Connector
 	chains     map[string][]string
+	// specs 是模块在挂载期声明的写面形状（DATA-WRITE-SPEC-REGISTRY）。
+	specs []WriteSpec
 }
 
 // NewRegistry 返回空注册表。

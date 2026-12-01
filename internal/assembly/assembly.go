@@ -276,11 +276,41 @@ func (i Inserter) BulkInsertWithOptions(ctx context.Context, dataType string, po
 // 它同时让 HTTP 投点这条入口与作业那条入口**共用同一个写侧次序**这件事成为
 // 可测的事实（见 `TestWriteAndPipelineAgreeOnTheSameBatch`）。
 func Pipeline(reg *ingest.Registry, sink PointWriter, clock func() time.Time) *ingest.ETLPipeline {
+	// 模块声明的新 data_type 形状必须在写面生效（DATA-WRITE-SPEC-REGISTRY）。
+	// 没实现这个接口的 sink（假 sink / 只读装配）不需要形状，跳过即可。
+	if setter, ok := sink.(interface{ SetWriteSpecs([]store.WriteSpec) }); ok {
+		setter.SetWriteSpecs(toStoreWriteSpecs(reg.WriteSpecs()))
+	}
 	pipeline := ingest.NewETLPipeline(reg, NewInserter(sink))
 	if clock != nil {
 		pipeline = pipeline.WithClock(clock)
 	}
 	return pipeline
+}
+
+// WriteSpecs 返回挂载期通过校验的写面声明（写面形状与启动期带库校验共用）。
+func WriteSpecs(reg *ingest.Registry) []store.WriteSpec {
+	return toStoreWriteSpecs(reg.WriteSpecs())
+}
+
+// toStoreWriteSpecs 把接入面的声明形状转成写面形状（两个包各自持有一份，
+// 刻意不互相 import：`store` 依赖 `ingest` 的可见性语义，反向依赖会成环）。
+func toStoreWriteSpecs(specs []ingest.WriteSpec) []store.WriteSpec {
+	if len(specs) == 0 {
+		return nil
+	}
+	out := make([]store.WriteSpec, 0, len(specs))
+	for _, spec := range specs {
+		out = append(out, store.WriteSpec{
+			DataType:    spec.DataType,
+			Table:       spec.Table,
+			Columns:     spec.Columns,
+			PK:          spec.PK,
+			Numeric:     spec.Numeric,
+			DateColumns: spec.DateColumns,
+		})
+	}
+	return out
 }
 
 // WireError 把写面失败分诊成 HTTP 状态码与错误码，供 `internal/httpapi` 查表。
