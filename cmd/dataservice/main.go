@@ -299,11 +299,18 @@ func build(authOption httpapi.Option) (*httpapi.Server, func(), error) {
 		pool.Close()
 		return nil, nil, err
 	}
+	identities, closeIdentities, err := buildIdentityRegistry()
+	if err != nil {
+		stopRetry()
+		pool.Close()
+		return nil, nil, err
+	}
 	agg, err := serving.New(serving.Options{
-		Bars:     st,
-		Universe: st,
-		Calendar: st,
-		Versions: st,
+		Bars:       st,
+		Universe:   st,
+		Calendar:   st,
+		Versions:   st,
+		Identities: identities,
 	})
 	if err != nil {
 		stopRetry()
@@ -450,6 +457,35 @@ func build(authOption httpapi.Option) (*httpapi.Server, func(), error) {
 		}
 		stopRetry()
 		pool.Close()
+		closeIdentities()
+	}, nil
+}
+
+// identityDirEnv 是快照身份登记的落盘目录（`DATA-V2-DATASET-IDENTITY-READ`）。
+//
+// 不设 = 进程内登记：重启后身份面一律 404（fail-closed，不给错值）。要跨重启
+// 可查就设一个目录，登记以追加式 JSONL 落盘（ADR-043 T2 的「轻量索引」，
+// 不建表、不建 Manifest）。
+const identityDirEnv = "DATA_DATASET_IDENTITY_DIR"
+
+// buildIdentityRegistry 按环境选登记面形态，返回登记面与停机时的关闭函数。
+//
+// 目录形态的关闭是必须的：句柄不释放，Windows 上临时目录与滚动部署都会卡住。
+func buildIdentityRegistry() (serving.IdentityRegistry, func(), error) {
+	dir := strings.TrimSpace(os.Getenv(identityDirEnv))
+	if dir == "" {
+		log.Printf("data-service: %s is empty; dataset identities are registered in-process only (GET /datasets/{hash}/identity returns 404 after a restart)", identityDirEnv)
+		return serving.NewMemoryIdentityRegistry(), func() {}, nil
+	}
+	registry, err := serving.NewFileIdentityRegistry(dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	log.Printf("data-service: dataset identities are registered under %s (durable across restarts)", dir)
+	return registry, func() {
+		if err := registry.Close(); err != nil {
+			log.Printf("data-service: close identity registry: %v", err)
+		}
 	}, nil
 }
 

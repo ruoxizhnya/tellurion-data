@@ -141,6 +141,10 @@ func (s *Server) routes() []routeSpec {
 		// 只读研究快照导出（DATA-V2-READONLY-SNAPSHOT-EXPORT，ADR-042）：
 		// 比 `{hash}` 多一段字面量，ServeMux 按更具体的模式匹配，不冲突。
 		{"GET /datasets/{hash}/export", s.handleSnapshotExport},
+		// 快照身份只读面（DATA-V2-DATASET-IDENTITY-READ，ADR-043 D3/T2）：
+		// 按 hash 查**当时登记**的 `data_version` 与采样口径。不返回 bar、
+		// 不新建 Manifest、不现算当前库。
+		{"GET /datasets/{hash}/identity", s.handleDatasetIdentity},
 		// 写面唯一的一条：已归一的点位投进来，闸门 + 幂等 + A 集门都在
 		// `internal/assembly` / `internal/store` 那一侧。
 		{"POST /ingest/points", s.handleIngestPoints},
@@ -466,6 +470,27 @@ func (s *Server) handleSnapshotExport(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(export.Bundle)
 }
 
+// handleDatasetIdentity 是快照身份的只读面（DATA-V2-DATASET-IDENTITY-READ）。
+//
+// 语义边界由 `serving.IdentityRegistry` 承担：未登记 ⇒ 404
+// `dataset_identity_not_registered`，不现算当前库、不返回空对象冒充
+// （ADR-043 D3：数据被订正后旧 hash 不可复算，现算出来的不是历史身份）。
+func (s *Server) handleDatasetIdentity(w http.ResponseWriter, r *http.Request) {
+	if !s.dependencyReady(w) {
+		return
+	}
+	if s.agg == nil {
+		writeDependencyUnavailable(w)
+		return
+	}
+	registered, err := s.agg.RegisteredIdentity(r.PathValue("hash"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, registered)
+}
+
 // sentinelCodes 是哨兵 → HTTP 状态码与错误码的映射表（唯一真相 =
 // `internal/serving/errors.go` 头注释的分诊口径）。errors.Is 分诊，
 // 未登记的错误一律 500，绝不把未知失败伪装成 4xx。
@@ -481,6 +506,9 @@ var sentinelCodes = []struct {
 	{serving.ErrEmptyUniverse, http.StatusConflict, "empty_universe"},
 	{serving.ErrEmptyCalendar, http.StatusConflict, "empty_calendar"},
 	{serving.ErrSnapshotNotFound, http.StatusNotFound, "snapshot_not_found"},
+	// 身份面（ADR-043 D3）：未登记是明确状态，不是「查不到数据」——
+	// 消费方据此拒绝复用 / 拒绝把该 hash 当成某一版数据的身份。
+	{serving.ErrIdentityNotRegistered, http.StatusNotFound, "dataset_identity_not_registered"},
 	{serving.ErrEvidenceNotFound, http.StatusNotFound, "evidence_not_found"},
 	{serving.ErrSnapshotMismatch, http.StatusInternalServerError, "snapshot_mismatch"},
 	// 导出面（ADR-042 D6/D10）：两者都是**完整性**失败（快照被篡改 / 对象被改），

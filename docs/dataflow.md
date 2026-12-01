@@ -159,6 +159,35 @@ ExportPackage {
 >
 > 用例：`TestSnapshotExport_FutureRowRejected`（未来行 500 + 明确码）、`TestSnapshotExport_ImmutableAndIdempotent`（两次逐字节一致 + 命中同一对象）、`TestSnapshotExport_UnregisteredVersionLabeled`、`TestSnapshotExport_ConflictIs500`；构建与清理策略在 `internal/serving/export_test.go`（`TestBuildExport_*`、`TestMemoryExportStore_ReapsUnreferencedAfterTTL`）。
 
+### 快照身份登记与只读身份面（DATA-V2-DATASET-IDENTITY-READ，2026-12-01）
+
+`dataset_snapshot_hash` 只回答「这份快照是什么」，不回答「它**何时**被物化过、当时登记的是哪一版」。而按 hash 取数（`/datasets/{hash}`）只读进程内缓存，重启后连「这个 hash 存在过」都说不出来；导出面又会重新物化当前库内数据（订正后旧 hash 不可复算）。本段补的是那一条**只读登记**：
+
+`resolve` 成功且身份成立（`data_version` 非空）时追加一条：
+
+```
+RegisteredSnapshot {
+  identity { dataset_snapshot_hash, data_version, components{六分量}, sampling{rows, symbols, digest} },
+  data_version_registered,   // 版本串是否登记形状：false ⇒ 禁复用、禁声明重放一致（ADR-043 D2）
+  as_of,                     // 本次物化的可见上界
+  resolved_at,               // **首次**可见时刻（同一 hash 重复 resolve 不推后）
+  pit_eligible               // 本次票池能否按 as_of 原样还原
+}
+```
+
+`GET /datasets/{hash}/identity` 只读这条登记：200 原样返回；未登记（从未 resolve 过，或当时 `data_version` 为空、身份不成立）⇒ 404 `dataset_identity_not_registered`。
+
+四条硬规则：
+
+1. **登记即事实**：同一 hash 二次登记必须完全相同（`ResolvedAt` 除外，保留首次可见时刻）；不同 ⇒ `ErrIdentityMismatch` **零写入**，绝不覆盖——否则历史 hash 会被悄悄指向另一份数据。
+2. **不现算**：身份面不重新物化当前库，查不到就是 404。数据订正后旧 hash 不可复算，现算出来的不是历史身份（ADR-043 D3）。
+3. **形态**（`DATA_DATASET_IDENTITY_DIR`）：有值 ⇒ 追加式 JSONL 轻量索引（不建表、不建 Manifest），跨重启可查；未设 ⇒ 进程内登记，重启后一律 404（fail-closed），启动日志留 WARNING 点名该变量。
+4. **登记失败即 resolve 失败**：不许一边返回 hash 一边没登记上身份（用例 `TestResolve_FailsClosedWhenRegistrationFails`）。
+
+> **复用判据（给报表 / agent / 校准）**：缓存或落库复用一段行情，key 必须是 `dataset_snapshot_hash`；复用前先查身份面 —— 404 或 `data_version_registered=false` ⇒ 不得复用、不得声称重放一致。行情本体仍走 `/datasets/resolve` + `/datasets/{hash}`（本仓不另开逐 bar 读面，实时性由 `as_of` 表达）。
+>
+> 用例：`TestMemoryIdentityRegistry`（幂等 / 拒绝覆盖 / 缺 hash 与缺版本）、`TestFileIdentityRegistrySurvivesRestart`（重启可查、重复登记不追加行、冲突零写入）、`TestFileIdentityRegistryRejectsCorruptedIndex`（坏行 / 自相矛盾即拒起）、`TestResolve_RegistersSnapshotIdentity` / `TestResolve_IdentityIsHistoricalFactAfterContentChange`（内容变 ⇒ 新 hash，旧 hash 登记仍是旧版本）、`TestDatasetIdentityReadFace` / `TestDatasetIdentityNotRegistered` / `TestDatasetIdentitySurvivesRestart`（HTTP 面 200/404/逐字节一致）。
+
 ## 3. 失败模式（每一处 fail-closed 都要能指名）
 
 | 失败点 | 症状 | 兜底 |
@@ -179,6 +208,7 @@ ExportPackage {
 | 基准变更后旧行写不进去 | 只能手工删行才能对齐口径 | `extra.overwrite=true` ⇒ `ON CONFLICT (pk) DO UPDATE`；PG 用例 `TestPG_BulkInsertWithOptions_OverwriteRewritesAndIsIdempotent`（重跑行数/哈希不变） |
 | 写端点未接线（无 `DATABASE_URL`） | 请求打到一个不会落库的进程 | 503 `dependency_unavailable`（用例 `TestIngestPointsUnwiredFailsClosed`），与读面同一档 fail-closed |
 | 挂载配置点了没注册的模块 / 模块名与 adapter 不符 | 链里少一个门却看不出来 | 启动期 `ErrModuleNotRegistered` / `ErrModuleInvalid`（用例 `TestMount_RejectsUnknownModuleNames` / `TestMount_RejectsBrokenFactories`）；`DATA_SOURCES` 非空时未列出的模块被 `SetEnabled(false)`（用例 `TestMount_OrderDisablesUnlistedModules`） |
+| 按 hash 查历史身份时现算当前库 | 数据订正后旧 hash 返回新内容，两次取数不同却都叫成功 | 身份面只读登记、不现算：未登记 ⇒ 404 `dataset_identity_not_registered`；登记冲突 ⇒ 零写入（用例 `TestDatasetIdentityNotRegistered` / `TestFileIdentityRegistrySurvivesRestart` 的冲突腿） |
 
 ## 4. 不变量（可被测试钉住的）
 
@@ -198,6 +228,7 @@ ExportPackage {
 13. **导出包是 PIT 且不可变**（§2「只读研究快照导出」）：身份复用六分量 + `as_of`，每行带 `visible_at`；未来行导出失败而非静默丢弃；同 `export_id` 同字节幂等、异字节必须响亮失败（用例 `TestSnapshotExport_*`）。
 14. **身份对拍**（§2「dataset 身份对拍」）：`metadata.adjustment_basis` 与 `metadata.calendar_hash` 就是进 `dataset_snapshot_hash` 的两个分量，core 只搬运；resolve 回显可独立复算出逐字节相等的 hash（用例 `TestDatasetHashParity_ResolveEchoIsIdentityInput`）。
 15. **新增数据源不改核心**（§2「启动期：数据源挂载」，ADR-0013）：一个源 = 一个 `SourceModule`（自实现 9 方法面 + 声明）+ 配置挂载；兜底链、闸门、ETL、去重、写面与装配逻辑不变（用例 `TestMount_NewSourceConnectsWithoutCoreChanges` / `TestMockfeed_PointsFlowThroughTheSharedPipeline`）。
+16. **身份登记即事实**（§2「快照身份登记与只读身份面」）：同一 hash 的身份查询结果不随当前库内容变化；同 hash 异内容登记必须失败且零写入；未登记一律 404，不现算、不返回空对象（用例 `TestResolve_IdentityIsHistoricalFactAfterContentChange` / `TestFileIdentityRegistrySurvivesRestart` / `TestDatasetIdentityNotRegistered`）。
 
 ## 5. 与契约文档的关系
 

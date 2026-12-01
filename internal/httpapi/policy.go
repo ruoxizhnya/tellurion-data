@@ -26,7 +26,9 @@ var servedPolicy = kithttp.MustNewPolicy(map[string]kithttp.Rule{
 	"GET /datasets/{hash}":  {Roles: []string{"service", "viewer", "trader", "admin"}},
 	// 只读研究快照导出（ADR-042）：只读、复用同一批快照身份，档位与读面一致。
 	"GET /datasets/{hash}/export": {Roles: []string{"service", "viewer", "trader", "admin"}},
-	"POST /ingest/points":         {Roles: []string{"service", "admin"}},
+	// 快照身份只读面（ADR-043 D3/T2）：只读、不含 bar；档位与读面一致。
+	"GET /datasets/{hash}/identity": {Roles: []string{"service", "viewer", "trader", "admin"}},
+	"POST /ingest/points":           {Roles: []string{"service", "admin"}},
 
 	// ── 证据归档面（2026-11-12，`evidence.go`）──
 	// `ingest.raw` 的唯一写者 = data（ADR-0009）。写档位**沿用 REV-17 的

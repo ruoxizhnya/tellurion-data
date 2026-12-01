@@ -87,7 +87,7 @@ contracts（协议类型） + kit（logging/http/db）
 ## 5.1 鉴权（2026-10-25）
 
 - 机制：kit `v0.1.4` 的 `auth/httpadapter`（Bearer → `Parse` → `kind=access` → 角色 any-of + 启动闸）；本仓只写策略表（`internal/httpapi/policy.go`）。`v0.1.4`（kit `KT-11`）起，`role=service` 的 token 不再要求 subject 可解析为 `int64`——这是 `sub=service:core` 能真走到本仓策略表的前置。
-- 策略：`/healthz` 公开（过渡别名 `/health` 已于 2026-11-12 摘除）；`/datasets/resolve`、`/datasets/{hash}` = `service`（裁-17，服务间长期 token）或 `viewer` 及以上。旧 `cmd/data` 的 REV-17 表（28 条）已逐条移植为 `legacyREV17`，等端点迁入时直接挂闸；**G3（2026-11-10）已把 `POST /api/v1/ohlcv/bulk` 落地并移入 `servedPolicy`；X1c（2026-11-10）把 8 条作业/排程策略落地并移入 `servedPolicy`；**2026-11-12 因子同步/派生 4 条按 ADR-037 归属裁决退役删除 ⇒ `legacyREV17` 余 14 条、`servedPolicy` 28 条路由**（含 2026-11-12 `X-PROBE-NAMING` 新增的 `/healthz`，同日摘除过渡别名 `/health`；作业读 = `service`+viewer/trader/admin，作业变更 = trader|admin，排程管理 = admin）。
+- 策略：`/healthz` 公开（过渡别名 `/health` 已于 2026-11-12 摘除）；`/datasets/resolve`、`/datasets/{hash}`、`/datasets/{hash}/export`、`/datasets/{hash}/identity` = `service`（裁-17，服务间长期 token）或 `viewer` 及以上。旧 `cmd/data` 的 REV-17 表（28 条）已逐条移植为 `legacyREV17`，等端点迁入时直接挂闸；**G3（2026-11-10）已把 `POST /api/v1/ohlcv/bulk` 落地并移入 `servedPolicy`；X1c（2026-11-10）把 8 条作业/排程策略落地并移入 `servedPolicy`；**2026-11-12 因子同步/派生 4 条按 ADR-037 归属裁决退役删除 ⇒ `legacyREV17` 余 14 条、`servedPolicy` **31 条路由**（2026-11-30 快照导出、2026-12-01 快照身份面各 +1；含 2026-11-12 `X-PROBE-NAMING` 新增的 `/healthz`，同日摘除过渡别名 `/health`；作业读 = `service`+viewer/trader/admin，作业变更 = trader|admin，排程管理 = admin）。
 - 失败面：未装配 Authorizer → 503；无凭证 / 坏 token → 401；越权 → 403。**鉴权三态（2026-11-12）**：有 `JWT_SECRET` ⇒ 全闸；无 secret + 回环绑定 + 未显式声明 ⇒ 进程可起、读面公开、写面一律 503 `auth_unavailable`；无 secret + 非回环绑定 + 未声明 ⇒ 拒绝启动；无 secret + 逐字 `AUTH_INSECURE_EXPOSURE=loopback-published` ⇒ 任意绑定全放行（启动 WARN 同时点名写面无鉴权与**实际**绑定地址，非回环时标注「已对外暴露」），未知声明值 ⇒ 拒绝启动。
 - 裁决落 [`adr/0005-鉴权接入-kit适配与REV-17移植.md`](adr/0005-鉴权接入-kit适配与REV-17移植.md)。
 
@@ -132,6 +132,6 @@ contracts（协议类型） + kit（logging/http/db）
 
 > 本节只记**本仓在 v2.0 中会多做什么**，是目标而非现状；现行行为以上文与三份契约为准。v2.0 的唯一目标真相在 `tellurion-docs:docs/design/v2-0-target-architecture.md`，本仓不复制其正文；施工只认 `tellurion:docs/TASKS.md` 的工单，所需 ADR 未 `Accepted` 前不得当成已批准，未触发不建设。（2026-11-30 增补）
 
-- **本仓增量**：**只读研究快照导出已落地（2026-11-30）**——`GET /datasets/{hash}/export`，复用现有 PIT 与快照身份（边界见已生效的 `ADR-042`；语义见 `dataflow.md` §2）；按 S3 增加低成本日频宽度（未开工）。
+- **本仓增量**：**只读研究快照导出已落地（2026-11-30）**——`GET /datasets/{hash}/export`，复用现有 PIT 与快照身份（边界见已生效的 `ADR-042`；语义见 `dataflow.md` §2）；**快照身份只读面已落地（2026-12-01）**——`GET /datasets/{hash}/identity` 按 hash 查**当时登记**的 `data_version` 与采样口径（ADR-043 D3/T2：登记即事实、不现算当前库；落盘形态 = `DATA_DATASET_IDENTITY_DIR` 下的追加式 JSONL 轻量索引，不建表）；按 S3 增加低成本日频宽度（未开工）。
 - **门禁关联**：P1c（策略集宽度 / 免幸存者偏差）；P1a② 的硬前置 `DATA-V2-DATA-VERSION-SEMANTICS`（✅ 2026-11-30 落地：`data_version` 内容派生、可复算、稳定，ODR-075 D2）；只读研究快照需求触发 P2 粗筛侧车。
 - **不变边界**：不计算因子、不写生产缓存（`factor_cache` 写者不恢复）、不存回测结果、不做逐 bar / 逐笔取数。

@@ -28,6 +28,13 @@ var (
 	ErrUnexpectedSymbol = errors.New("serving: bar source returned a symbol outside the requested universe")
 	// ErrSnapshotNotFound 是按 hash 取数据集时不存在（404）。
 	ErrSnapshotNotFound = errors.New("serving: dataset snapshot not found")
+	// ErrIdentityNotRegistered 是按 hash 查快照身份时该快照**从未登记过**
+	// （或登记时 `data_version` 未登记、身份本就不成立）（404）。
+	//
+	// 语义是「没有这条登记」，不是「查询失败」：调用方必须据此拒绝复用 /
+	// 拒绝把它当成某一版数据的身份，本包绝不现算当前库来填这个空
+	// （ADR-043 D3：旧 hash 在数据订正后不可复算）。
+	ErrIdentityNotRegistered = errors.New("serving: dataset identity is not registered")
 	// ErrEvidenceNotFound 是按 content_hash 取证据归档时不存在（404）。
 	// 「未摄取」是明确状态，不是 500：UI 据此标注「未摄取，不编造引用」。
 	ErrEvidenceNotFound = errors.New("serving: evidence record not found")

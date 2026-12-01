@@ -41,6 +41,14 @@ go run ./cmd/dataservice -addr 127.0.0.1:8081
   `DATA_TIMESCALE_VERIFY=off`（启动日志会留一行 WARNING）。取值与本机验证 profile 见 §1.5。
 - 启动时会重放本仓 DDL（幂等）；PG 连不上**不再退出**，见 §1.2 与 §5 —— 但注意：`required` 下
   TimescaleDB 门的查询失败是**硬失败**，见 §1.5。
+- **快照身份登记（2026-12-01，ADR-043 D3/T2）**：`DATA_DATASET_IDENTITY_DIR` 有值 ⇒ 登记以追加式
+  JSONL（`dataset-identity.jsonl`）落该目录，跨重启可查 `GET /datasets/{hash}/identity`；未设 ⇒
+  只在进程内登记，重启后身份面一律 404（fail-closed），启动日志留一行点名该变量的提示。
+  目录不可写 / 索引不自洽（坏行、同 hash 两条不同记录）⇒ **拒绝启动**，不跳过坏行继续跑。
+
+```powershell
+$env:DATA_DATASET_IDENTITY_DIR = 'C:\tellurion-data\identity'
+```
 
 第 3 态真输出（2026-11-12，`AUTH_INSECURE_EXPOSURE=loopback-published`，`-addr 0.0.0.0:18092`）：
 

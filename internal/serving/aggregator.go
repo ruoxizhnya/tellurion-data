@@ -21,6 +21,13 @@ type Options struct {
 	Versions DataVersioner
 	// Cache 可选；为 nil 时用进程内空缓存（同 hash 强幂等）。
 	Cache *Cache
+	// Identities 可选；为 nil 时用进程内登记面（`NewMemoryIdentityRegistry`）。
+	//
+	// 登记面是「按 hash 查这一版快照」的唯一来源（`DATA-V2-DATASET-IDENTITY-READ`）。
+	// 进程内形态重启即丢：那之后身份查询一律 404（fail-closed），不会给出
+	// 现算的当前库内容冒充历史；需要跨重启可查就要装
+	// `NewFileIdentityRegistry`。
+	Identities IdentityRegistry
 	// Now 可选；为 nil 时用 time.Now。只用来给票池解析的 PIT 判据封顶
 	// （as_of 晚于今天不报 PIT 可用）——时钟从装配层进，port 实现不读钟。
 	Now func() time.Time
@@ -30,12 +37,13 @@ type Options struct {
 // 按 hash 取回。并发安全取决于注入的 port 是否并发安全（本类型只持不可变
 // 引用，缓存自身加锁）。
 type Aggregator struct {
-	bars     BarSource
-	universe UniverseResolver
-	calendar TradingCalendar
-	versions DataVersioner
-	cache    *Cache
-	now      func() time.Time
+	bars       BarSource
+	universe   UniverseResolver
+	calendar   TradingCalendar
+	versions   DataVersioner
+	cache      *Cache
+	identities IdentityRegistry
+	now        func() time.Time
 }
 
 // New 构造 Aggregator。任一必填 port 为 nil ⇒ 报错（fail-closed：缺装配
@@ -57,17 +65,22 @@ func New(opts Options) (*Aggregator, error) {
 	if cache == nil {
 		cache = NewCache()
 	}
+	identities := opts.Identities
+	if identities == nil {
+		identities = NewMemoryIdentityRegistry()
+	}
 	now := opts.Now
 	if now == nil {
 		now = time.Now
 	}
 	return &Aggregator{
-		bars:     opts.Bars,
-		universe: opts.Universe,
-		calendar: opts.Calendar,
-		versions: opts.Versions,
-		cache:    cache,
-		now:      now,
+		bars:       opts.Bars,
+		universe:   opts.Universe,
+		calendar:   opts.Calendar,
+		versions:   opts.Versions,
+		cache:      cache,
+		identities: identities,
+		now:        now,
 	}, nil
 }
 
@@ -206,6 +219,19 @@ func (a *Aggregator) Resolve(ctx context.Context, req ResolveRequest) (ResolveRe
 	if err != nil {
 		return ResolveResult{}, err
 	}
+	// 身份登记（ADR-043 D3 / T2）：只登记身份成立的快照（未登记 data_version
+	// ⇒ identity 为 nil，不登记）。登记失败即 resolve 失败 —— 登记不成立却
+	// 对外声称「这份 hash 有身份」是第二真相。
+	if identity != nil {
+		if err := a.identities.Register(RegisteredSnapshot{
+			Identity:    *identity,
+			AsOf:        dataset.Metadata.AsOf,
+			ResolvedAt:  a.now().UTC(),
+			PITEligible: resolution.PITEligible,
+		}); err != nil {
+			return ResolveResult{}, fmt.Errorf("serving: register dataset identity: %w", err)
+		}
+	}
 	return ResolveResult{
 		Hash:        dataset.Hash,
 		Metadata:    dataset.Metadata,
@@ -221,6 +247,16 @@ func (a *Aggregator) Snapshot(hash string) (Dataset, error) {
 		return Dataset{}, fmt.Errorf("%w: dataset hash is empty", ErrMissingParameter)
 	}
 	return a.cache.Get(trimmed)
+}
+
+// RegisteredIdentity 按 hash 查**已登记**的快照身份（`DATA-V2-DATASET-IDENTITY-READ`）。
+//
+// 它只读登记面：未登记（含「从未 resolve 过」与「当时 data_version 未登记、
+// 身份不成立」两种）⇒ `ErrIdentityNotRegistered`，**不**现算当前库冒充历史。
+// 这让「这段行情属于哪一版数据、什么时候可见」成为可判定的问题，而不是
+// 只能靠进程内缓存的存在性推断。
+func (a *Aggregator) RegisteredIdentity(hash string) (RegisteredSnapshot, error) {
+	return a.identities.Lookup(hash)
 }
 
 // sourceFrequency 是「目标频率 → 读哪张表」的唯一映射。
