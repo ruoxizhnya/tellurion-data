@@ -1,0 +1,56 @@
+# E-V23-2 · 前视访问静态守卫的破坏验证（data）
+
+- 守卫：`internal/repoguard/no_future_access_test.go`（`TestNoFutureAccess` + 自检腿 `TestNoFutureAccessSelfTest`）
+- 判据命令：`go test ./internal/repoguard -run TestNoFutureAccess -v`
+- 本仓判的前视类别：**读面/可见性路径的 FA-1 未来元素下标、FA-2 未来窗口切片、FA-3 墙钟参与判定**，
+  扫描范围 `internal/store` + `internal/normalize` + `internal/serving`（PIT 闸门、可见性判定、
+  供给面窗口计算）。本仓当前 0 处命中、0 条白名单 —— 读面把 as_of 与 `visible_at` 的裁决都放在
+  `PITGate` / `normalize.VisibleAsOf`，判据扫描下没有「取窗口外元素」的写法。
+
+## 1. 破坏方式（独立 worktree，不动共享工作树）
+
+```
+git worktree add --detach C:\Users\ruoxi\AppData\Local\Temp\wt-ev232-data HEAD   # HEAD=f3cf876
+```
+
+在 worktree 的 `internal/store/bars.go` 末尾追加一段**真前视**（不带 as_of 的读面偷看下一根 bar）：
+
+```go
+// mutation probe：模拟「不带 as_of 的读面偷看窗口外的下一根 bar」
+func nextBarProbeMutation(bars []market.OHLCV, i int) market.OHLCV { return bars[i+1] }
+```
+
+## 2. 改坏后的失败证据
+
+```
+$ go test ./internal/repoguard -run TestNoFutureAccess -v
+=== RUN   TestNoFutureAccess
+    no_future_access_test.go:152: 前视静态守卫：扫描 23 个文件 / 175 个函数/方法/闭包，命中 1 处
+    no_future_access_test.go:170: FA-1 前视命中：internal/store/bars.go:136（函数 nextBarProbeMutation）
+            FA-1 bars[i+1]
+--- FAIL: TestNoFutureAccess (0.02s)
+FAIL	tellurion-data/internal/repoguard	0.097s
+FAIL
+exit code: 1（非 0，守卫真的红了）
+```
+
+## 3. 还原与哈希
+
+| 时点 | 文件 | SHA256 |
+|---|---|---|
+| 改动前 | `internal/store/bars.go` | `9F2EFD595416A521574E567B01112E4041AE4BD6897944F81353132207C2FF0A` |
+| `git checkout --` 还原后 | `internal/store/bars.go` | `9F2EFD595416A521574E567B01112E4041AE4BD6897944F81353132207C2FF0A` |
+
+两处 SHA256 **逐字节一致**（byte-identical）：还原是 `git checkout -- internal/store/bars.go`。
+
+## 4. 复绿
+
+```
+$ go test ./internal/repoguard -run TestNoFutureAccess
+ok  	tellurion-data/internal/repoguard	0.062s
+exit code: 0（复绿）
+```
+
+## 5. 白名单
+
+无。本仓判据范围内没有任何命中，因此不存在豁免 —— 也就没有「用豁免把守卫调成永远绿」的余地。
