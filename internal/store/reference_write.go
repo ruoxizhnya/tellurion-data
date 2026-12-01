@@ -59,8 +59,10 @@ func NewReferenceWriter(db WriteDB, opts Options) (*ReferenceWriter, error) {
 
 // UpsertStocks 按 `symbol` 覆盖可变列，返回写入行数（pgx 的 RowsAffected 之和）。
 //
-// 空值语义：`industry` 空串 → NULL（源端没给分类）；`market_cap` 0 → NULL
-// （Tushare `stock_basic` 不提供市值，0 不是「市值真的为 0」）；`list_date` /
+// 空值语义（contracts v0.17.0 / CONTRACTS-REQ-02）：`industry` 空串 → NULL
+// （源端没给分类）；`market_cap` **nil → NULL，显式 0 原样写 0** —— 指针三态
+// 让「拿不到市值」与「市值真的为 0」可分，`nullIfNilFloat` 不做任何折零
+// （0 会污染加权计算，是 AD-7 的核心失效方式）；`list_date` /
 // `delist_date` 零值/未给 → NULL。冲突时用 `COALESCE(EXCLUDED.col, 表.col)`
 // 保住已有值——源端某次没给的字段不该把上一轮已经写好的值擦掉。
 //
@@ -107,7 +109,7 @@ func (w *ReferenceWriter) UpsertStocks(ctx context.Context, stocks []market.Stoc
 			stock.Name,
 			stock.Exchange,
 			nullIfEmpty(stock.Industry),
-			nullIfZeroFloat(stock.MarketCap),
+			nullIfNilFloat(stock.MarketCap),
 			nullIfZeroTime(stock.ListDate),
 			nullIfNilTime(stock.DelistDate),
 			status,
@@ -190,7 +192,9 @@ func (w *ReferenceWriter) UpsertTradingDays(ctx context.Context, days []TradingD
 // 已不存在于新区间集里的旧行。
 //
 // 只删**这一个指数**的行：跨指数互不影响。空 `index_code` / `symbol` / 零
-// `in_date` 拒写；`out_date` 必须晚于 `in_date`（半开区间，同日进出没有意义）。
+// `in_date` 拒写；`out_date` 非 nil 时必须晚于 `in_date`（半开区间，同日进出
+// 没有意义）。`OutDate == nil` = 仍在指数内（contracts v0.17.0，AD-11），写 SQL
+// NULL，不再用零时刻冒充——零时刻落库会被读面读成「已于公元 1 年调出」。
 func (w *ReferenceWriter) ReplaceIndexConstituentHistory(ctx context.Context, indexCode string, rows []market.IndexConstituent) (int, error) {
 	indexCode = strings.TrimSpace(indexCode)
 	if indexCode == "" {
@@ -206,7 +210,7 @@ func (w *ReferenceWriter) ReplaceIndexConstituentHistory(ctx context.Context, in
 		if strings.TrimSpace(row.Symbol) == "" || row.InDate.IsZero() {
 			return 0, fmt.Errorf("store: index constituent history row %d has empty symbol or zero in_date", i)
 		}
-		if !row.OutDate.IsZero() && !row.OutDate.After(row.InDate) {
+		if row.OutDate != nil && !row.OutDate.After(row.InDate) {
 			return 0, fmt.Errorf("store: index constituent history row %d out_date %s must be after in_date %s",
 				i, row.OutDate.Format("2006-01-02"), row.InDate.Format("2006-01-02"))
 		}
@@ -236,7 +240,7 @@ func (w *ReferenceWriter) ReplaceIndexConstituentHistory(ctx context.Context, in
 			row.IndexCode,
 			row.Symbol,
 			utcDate(row.InDate),
-			nullIfZeroTime(row.OutDate),
+			nullIfNilTime(row.OutDate),
 			nullIfZeroFloat(row.Weight),
 		); err != nil {
 			return 0, fmt.Errorf("store: insert index constituent history %s/%s: %w", row.IndexCode, row.Symbol, err)
@@ -520,12 +524,27 @@ func nullIfEmpty(s string) any {
 	return s
 }
 
-// nullIfZeroFloat 把 0 折成 NULL（只用于「0 = 未知」的可空数值列）。
+// nullIfZeroFloat 把 0 折成 NULL（只用于「0 = 未知」的可空数值列，如成分权重）。
+//
+// **不得**用于指标类字段（市值、价格）：指标里的 0 是合法观测值，折成 NULL 会
+// 抹掉一个真实观测；反过来把 nil 折成 0 更糟（AD-7）。指标类列用
+// `nullIfNilFloat`。
 func nullIfZeroFloat(f float64) any {
 	if f == 0 {
 		return nil
 	}
 	return f
+}
+
+// nullIfNilFloat 把 nil 折成 NULL、显式值（含 0）原样写入。
+//
+// 指针三态的唯一落地点（contracts v0.17.0 / CONTRACTS-REQ-02）：`nil` = 拿不到，
+// `&0` = 真的是 0，两者必须写进不同的 SQL 值。
+func nullIfNilFloat(f *float64) any {
+	if f == nil {
+		return nil
+	}
+	return *f
 }
 
 // nullIfZeroTime 把零值时间折成 NULL（`list_date` 缺失）。
@@ -536,7 +555,8 @@ func nullIfZeroTime(t time.Time) any {
 	return utcDate(t)
 }
 
-// nullIfNilTime 把 nil 指针折成 NULL（`delist_date` 缺失 = 仍在市）。
+// nullIfNilTime 把 nil 指针折成 NULL（`delist_date` 缺失 = 仍在市；
+// `out_date` 缺失 = 仍在指数内），非 nil 零时刻同样折 NULL（零时刻不是合法日期）。
 func nullIfNilTime(t *time.Time) any {
 	if t == nil || t.IsZero() {
 		return nil

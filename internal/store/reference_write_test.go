@@ -21,13 +21,17 @@ func newReferenceWriterForTest(t *testing.T, prefix string) (*ReferenceWriter, *
 	return w, db
 }
 
-func TestReferenceWriter_UpsertStocksWritesNullsForUnknowns(t *testing.T) {
+// contracts v0.17.0 / AD-7：`market_cap` 是 `*float64` —— nil（拿不到）必须写
+// SQL NULL，显式 0（市值真的是 0）必须原样写 0。把 nil 折成 0 会污染加权计算，
+// 把 0 折成 NULL 会抹掉一个真实观测，两者都不允许。
+func TestReferenceWriter_UpsertStocksDistinguishesNilAndZeroMarketCap(t *testing.T) {
 	w, db := newReferenceWriterForTest(t, "market")
 	delist := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	zeroCap := 0.0
 	stocks := []market.Stock{
-		{Symbol: "000001.SZ", Name: "平安银行", Exchange: "SZSE", Industry: "银行", MarketCap: 0,
+		{Symbol: "000001.SZ", Name: "平安银行", Exchange: "SZSE", Industry: "银行", MarketCap: nil,
 			ListDate: time.Date(1991, 4, 3, 0, 0, 0, 0, time.UTC), DelistDate: &delist, Status: "active"},
-		{Symbol: "600001.SH", Name: "退市票", Exchange: "SSE", Status: ""},
+		{Symbol: "600001.SH", Name: "退市票", Exchange: "SSE", MarketCap: &zeroCap, Status: ""},
 	}
 
 	written, err := w.UpsertStocks(context.Background(), stocks)
@@ -46,13 +50,13 @@ func TestReferenceWriter_UpsertStocksWritesNullsForUnknowns(t *testing.T) {
 	if !strings.Contains(db.tx.execs[0], "market.stocks") {
 		t.Fatalf("sql does not target market.stocks: %s", db.tx.execs[0])
 	}
-	// industry 有值、market_cap 0 → NULL、list_date / delist_date 有值、status 保持。
+	// industry 有值、market_cap nil → NULL、list_date / delist_date 有值、status 保持。
 	args := db.tx.args[0]
 	if args[2] != "SZSE" {
 		t.Fatalf("exchange arg = %v", args[2])
 	}
 	if args[4] != nil {
-		t.Fatalf("market_cap 0 must become NULL, got %v", args[4])
+		t.Fatalf("nil market_cap must become SQL NULL, got %v", args[4])
 	}
 	if args[5] == nil {
 		t.Fatalf("list_date must be preserved")
@@ -63,10 +67,14 @@ func TestReferenceWriter_UpsertStocksWritesNullsForUnknowns(t *testing.T) {
 	if args[7] != "active" {
 		t.Fatalf("status arg = %v, want active", args[7])
 	}
-	// 第二行：industry 空 → NULL；status 空 → active；list_date / delist_date 缺失 → NULL。
+	// 第二行：industry 空 → NULL；market_cap 显式 0 **原样写 0**（不是 NULL）；
+	// status 空 → active；list_date / delist_date 缺失 → NULL。
 	second := db.tx.args[1]
 	if second[3] != nil {
 		t.Fatalf("empty industry must become NULL, got %v", second[3])
+	}
+	if second[4] != 0.0 {
+		t.Fatalf("explicit zero market_cap must stay 0 (not NULL), got %v", second[4])
 	}
 	if second[6] != nil {
 		t.Fatalf("nil delist_date must become NULL, got %v", second[6])
@@ -161,7 +169,7 @@ func TestReferenceWriter_ReplaceIndexConstituentHistoryClearsIndexThenInsertsInt
 	end := time.Date(2021, 7, 30, 0, 0, 0, 0, time.UTC)
 	rows := []market.IndexConstituent{
 		{IndexCode: "000300.SH", Symbol: "600519.SH", InDate: start, Weight: 3.1},
-		{IndexCode: "000300.SH", Symbol: "000001.SZ", InDate: start, OutDate: end, Weight: 1.0},
+		{IndexCode: "000300.SH", Symbol: "000001.SZ", InDate: start, OutDate: &end, Weight: 1.0},
 		{IndexCode: "000300.SH", Symbol: "600000.SH", InDate: end, Weight: 2.0},
 	}
 
@@ -209,6 +217,7 @@ func TestReferenceWriter_ReplaceIndexConstituentHistoryClearsIndexThenInsertsInt
 func TestReferenceWriter_ReplaceIndexConstituentHistoryValidatesRows(t *testing.T) {
 	w, db := newReferenceWriterForTest(t, "market")
 	snapshot := time.Date(2026, 10, 31, 0, 0, 0, 0, time.UTC)
+	zeroDay := time.Time{}
 
 	if _, err := w.ReplaceIndexConstituentHistory(context.Background(), "000300.SH", nil); err == nil {
 		t.Fatal("empty rows must fail: 整段替换不能把该指数清空")
@@ -227,7 +236,10 @@ func TestReferenceWriter_ReplaceIndexConstituentHistoryValidatesRows(t *testing.
 		"empty symbol":   {"000300.SH", market.IndexConstituent{IndexCode: "000300.SH", InDate: snapshot}},
 		"zero in_date":   {"000300.SH", market.IndexConstituent{IndexCode: "000300.SH", Symbol: "600519.SH"}},
 		"out before in": {"000300.SH", market.IndexConstituent{IndexCode: "000300.SH", Symbol: "600519.SH",
-			InDate: snapshot, OutDate: snapshot}},
+			InDate: snapshot, OutDate: &snapshot}},
+		// 指针非 nil 但零时刻不是合法调出日：零值不许当「缺失」蒙过去（AD-11）。
+		"zero out_date": {"000300.SH", market.IndexConstituent{IndexCode: "000300.SH", Symbol: "600519.SH",
+			InDate: snapshot, OutDate: &zeroDay}},
 	} {
 		if _, err := w.ReplaceIndexConstituentHistory(context.Background(), tc.code, []market.IndexConstituent{tc.row}); err == nil {
 			t.Fatalf("%s: want error, got nil", name)

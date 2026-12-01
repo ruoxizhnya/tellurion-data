@@ -106,7 +106,10 @@ func GatePoints(decl ConnectorDeclaration, points []UnifiedDataPoint) ([]Unified
 			return nil, fmt.Errorf("point[%d] %s %s: %w", i, p.Symbol, p.TradeTime.Format(time.RFC3339), err)
 		}
 		gated := p
-		gated.VisibleAt = visible
+		// `VisibleAt` 在契约里是 `*time.Time`（v0.17.0，nil = 尚未填写）：
+		// 闸门就是把它从「未填写」翻成「已填写」的那一步，所以这里必须落一个
+		// 非 nil 指针（anchorValue 已拒绝零值锚点）。
+		gated.VisibleAt = &visible
 		out = append(out, gated)
 	}
 	return out, nil

@@ -19,9 +19,13 @@ import (
 //     空表；基本面读面是 core 的 `/api/fundamental/{symbol}`。
 
 // Stocks 实现 `serving.LegacyReader`：股票列表（exchange 为空 = 全市场）。
+//
+// `market_cap` **不** COALESCE 成 0（contracts v0.17.0，AD-7）：`NULL` 是「拿不到」
+// （次新股 / 停牌 / 缺源），0 是「市值真的为 0」；折成 0 会让加权计算拿到一个
+// 不存在的观测值。`NULL` 读出即 nil。
 func (s *Store) Stocks(ctx context.Context, exchange string) ([]market.Stock, error) {
 	sql := `SELECT t.symbol, t.name, t.exchange, COALESCE(t.industry, ''),
-			COALESCE(t.market_cap, 0), t.list_date, COALESCE(t.status, 'active'),
+			t.market_cap, t.list_date, COALESCE(t.status, 'active'),
 			t.delist_date
 		FROM ` + s.table("stocks") + ` t`
 	args := []any{}
@@ -35,13 +39,15 @@ func (s *Store) Stocks(ctx context.Context, exchange string) ([]market.Stock, er
 	err := s.scanAll(ctx, sql, args, func(rows Rows) error {
 		var (
 			stock     market.Stock
+			marketCap *float64
 			listDate  *time.Time
 			delistDay *time.Time
 		)
 		if err := rows.Scan(&stock.Symbol, &stock.Name, &stock.Exchange, &stock.Industry,
-			&stock.MarketCap, &listDate, &stock.Status, &delistDay); err != nil {
+			&marketCap, &listDate, &stock.Status, &delistDay); err != nil {
 			return err
 		}
+		stock.MarketCap = marketCap
 		stock.ListDate = deref(listDate)
 		stock.DelistDate = delistDay
 		out = append(out, stock)
@@ -126,7 +132,7 @@ func (s *Store) LatestTradeDate(ctx context.Context) (time.Time, bool, error) {
 // Stock 实现 `serving.LegacyReader`：按代码取单只，found=false 即库里没有。
 func (s *Store) Stock(ctx context.Context, symbol string) (market.Stock, bool, error) {
 	sql := `SELECT t.symbol, t.name, t.exchange, COALESCE(t.industry, ''),
-			COALESCE(t.market_cap, 0), t.list_date, COALESCE(t.status, 'active'),
+			t.market_cap, t.list_date, COALESCE(t.status, 'active'),
 			t.delist_date
 		FROM ` + s.table("stocks") + ` t
 		WHERE t.symbol = $1
@@ -135,14 +141,16 @@ func (s *Store) Stock(ctx context.Context, symbol string) (market.Stock, bool, e
 	var (
 		stock     market.Stock
 		found     bool
+		marketCap *float64
 		listDate  *time.Time
 		delistDay *time.Time
 	)
 	err := s.scanAll(ctx, sql, []any{symbol}, func(rows Rows) error {
 		if err := rows.Scan(&stock.Symbol, &stock.Name, &stock.Exchange, &stock.Industry,
-			&stock.MarketCap, &listDate, &stock.Status, &delistDay); err != nil {
+			&marketCap, &listDate, &stock.Status, &delistDay); err != nil {
 			return err
 		}
+		stock.MarketCap = marketCap
 		stock.ListDate = deref(listDate)
 		stock.DelistDate = delistDay
 		found = true
@@ -158,6 +166,8 @@ func (s *Store) Stock(ctx context.Context, symbol string) (market.Stock, bool, e
 //
 // 区间是半开的 `[in_date, out_date)`：out_date 当天已不在成分内（旧读面
 // 的调用方按「当前成分」消费，含上界会把当日调出的票算回来）。
+// `out_date` 列 NULL（仍在指数内）读出即 `OutDate == nil`，**不**折成零时刻
+// （contracts v0.17.0，AD-11：零时刻会被读成「已于公元 1 年调出」）。
 func (s *Store) IndexConstituents(ctx context.Context, indexCode string, asOf time.Time) ([]market.IndexConstituent, error) {
 	sql := `SELECT id, index_code, symbol, in_date, out_date, COALESCE(weight, 0)
 		FROM ` + s.table("index_constituents") + `
@@ -178,7 +188,7 @@ func (s *Store) IndexConstituents(ctx context.Context, indexCode string, asOf ti
 			return err
 		}
 		c.InDate = deref(inDate)
-		c.OutDate = deref(outDate)
+		c.OutDate = outDate
 		out = append(out, c)
 		return nil
 	})
@@ -209,7 +219,7 @@ func (s *Store) IndexConstituentHistory(ctx context.Context, indexCode string) (
 			return err
 		}
 		c.InDate = deref(inDate)
-		c.OutDate = deref(outDate)
+		c.OutDate = outDate
 		out = append(out, c)
 		return nil
 	})

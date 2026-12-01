@@ -3,7 +3,7 @@ package store_test
 // PG 腿：只在 DATABASE_URL 存在时跑（CI 不设 ⇒ skip）。复用 write_pg_test.go
 // 的临时 schema 隔离，验证 `ReferenceWriter` 的 ON CONFLICT 语义真的能跑：
 //   - 同 symbol 二次 upsert 覆盖可变列（name/status）；
-//   - 源端没给的字段（industry 空 / market_cap 0）不擦掉已有值；
+//   - 源端没给的字段（industry 空 / market_cap nil）不擦掉已有值；
 //   - 日历按 trade_date 覆盖 is_trading_day。
 //
 // 为什么需要这条：单测只钉了参数形状，SQL 本身（别名、COALESCE、ON CONFLICT
@@ -54,7 +54,7 @@ func TestReferenceWriter_PG_UpsertStocksOverwritesAndPreservesUnknowns(t *testin
 	assert.Equal(t, "平安银行(新)", name, "name must be overwritten")
 	assert.Equal(t, "银行", industry, "missing industry must not erase the stored value")
 	assert.Equal(t, "delisted", status, "status must be overwritten")
-	assert.Nil(t, marketCap, "market_cap 0 must stay NULL")
+	assert.Nil(t, marketCap, "nil market_cap must stay SQL NULL（不得写成 0）")
 	require.NotNil(t, storedDelist, "delist_date must be persisted")
 	assert.Equal(t, "2020-01-01", storedDelist.Format("2006-01-02"),
 		"missing delist_date must not erase the stored value")
@@ -106,7 +106,7 @@ func TestReferenceWriter_PG_ReplaceIndexConstituentHistoryIsIdempotentPerIndex(t
 	end := time.Date(2021, 7, 30, 0, 0, 0, 0, time.UTC)
 	rows := []market.IndexConstituent{
 		{IndexCode: "000300.SH", Symbol: "600519.SH", InDate: start, Weight: 3.1},
-		{IndexCode: "000300.SH", Symbol: "000001.SZ", InDate: start, OutDate: end, Weight: 1.0},
+		{IndexCode: "000300.SH", Symbol: "000001.SZ", InDate: start, OutDate: &end, Weight: 1.0},
 		{IndexCode: "000300.SH", Symbol: "600000.SH", InDate: end, Weight: 2.0},
 	}
 	written, err := writer.ReplaceIndexConstituentHistory(ctx, "000300.SH", rows)
@@ -191,6 +191,95 @@ func TestReferenceWriter_PG_AdvanceIndexConstituentsDerivesIntervals(t *testing.
 	require.NoError(t, pool.QueryRow(ctx,
 		"SELECT count(*) FROM "+scratch+".index_constituents WHERE index_code = '000300.SH'").Scan(&total))
 	assert.Equal(t, 3, total, "replaying the same snapshot must not append rows")
+}
+
+// 可缺失字段的真库往返（contracts v0.17.0 / AD-7、AD-11）：
+//
+//	写入 nil  ⇒ SQL NULL ⇒ 读回 nil（不是 0、不是零时刻）；
+//	写入 &0   ⇒ SQL 0    ⇒ 读回 &0（真实 0 与「拿不到」必须可分）；
+//	写入真实值 ⇒ 原值。
+//
+// 为什么必须真库：单测只钉了参数形状，`NULL` 与 `0` 是不是真的落成两个不同的
+// 列值、`pgx` 扫描 NULL 到 `*float64` / `*time.Time` 是不是真的给 nil，只有
+// Timescale 实例能证明。
+func TestReferenceWriter_PG_ReferenceNullabilityRoundTrip(t *testing.T) {
+	pool := pgPool(t)
+	scratch := scratchSchema(t, pool)
+	writer, err := store.NewReferenceWriter(store.PoolWriteDB(pool), store.Options{MarketSchema: scratch})
+	require.NoError(t, err)
+	reader, err := store.New(store.PoolQuerier(pool), store.Options{MarketSchema: scratch})
+	require.NoError(t, err)
+	ctx := context.Background()
+
+	zeroCap := 0.0
+	realCap := 1234567.89
+	_, err = writer.UpsertStocks(ctx, []market.Stock{
+		{Symbol: "000001.SZ", Name: "拿不到市值", Exchange: "SZSE", Status: "active"},
+		{Symbol: "000002.SZ", Name: "零市值", Exchange: "SZSE", MarketCap: &zeroCap, Status: "active"},
+		{Symbol: "600000.SH", Name: "有市值", Exchange: "SSE", MarketCap: &realCap, Status: "active"},
+	})
+	require.NoError(t, err)
+
+	// 单只读面
+	missing, found, err := reader.Stock(ctx, "000001.SZ")
+	require.NoError(t, err)
+	require.True(t, found)
+	assert.Nil(t, missing.MarketCap, "写入 nil ⇒ 读回 nil（不得折成 0）")
+
+	zero, found, err := reader.Stock(ctx, "000002.SZ")
+	require.NoError(t, err)
+	require.True(t, found)
+	require.NotNil(t, zero.MarketCap, "显式 0 是一个真实观测，读回不能是 nil")
+	assert.Equal(t, 0.0, *zero.MarketCap, "0 必须原样保留")
+
+	real, found, err := reader.Stock(ctx, "600000.SH")
+	require.NoError(t, err)
+	require.True(t, found)
+	require.NotNil(t, real.MarketCap)
+	assert.InDelta(t, realCap, *real.MarketCap, 1e-9)
+
+	// 列表读面同一口径（不许在 SELECT 里 COALESCE 成 0）
+	all, err := reader.Stocks(ctx, "")
+	require.NoError(t, err)
+	bySymbol := make(map[string]market.Stock, len(all))
+	for _, s := range all {
+		bySymbol[s.Symbol] = s
+	}
+	assert.Nil(t, bySymbol["000001.SZ"].MarketCap, "列表读面同样不得把 NULL 折成 0")
+	require.NotNil(t, bySymbol["000002.SZ"].MarketCap)
+	assert.Equal(t, 0.0, *bySymbol["000002.SZ"].MarketCap)
+	require.NotNil(t, bySymbol["600000.SH"].MarketCap)
+
+	// 成分区间：nil = 仍在指数内；有值 = 调出日。
+	inDate := time.Date(2021, 1, 29, 0, 0, 0, 0, time.UTC)
+	outDate := time.Date(2021, 7, 30, 0, 0, 0, 0, time.UTC)
+	_, err = writer.ReplaceIndexConstituentHistory(ctx, "000300.SH", []market.IndexConstituent{
+		{IndexCode: "000300.SH", Symbol: "600519.SH", InDate: inDate, Weight: 3.1},
+		{IndexCode: "000300.SH", Symbol: "000001.SZ", InDate: inDate, OutDate: &outDate, Weight: 1.0},
+	})
+	require.NoError(t, err)
+
+	history, err := reader.IndexConstituentHistory(ctx, "000300.SH")
+	require.NoError(t, err)
+	intervals := make(map[string]market.IndexConstituent, len(history))
+	for _, row := range history {
+		intervals[row.Symbol] = row
+	}
+	assert.Nil(t, intervals["600519.SH"].OutDate, "仍在指数内 ⇒ out_date NULL ⇒ nil（不是零时刻）")
+	require.NotNil(t, intervals["000001.SZ"].OutDate)
+	assert.Equal(t, outDate, *intervals["000001.SZ"].OutDate)
+
+	// 时点读面：仍在指数内的那一行 OutDate 仍是 nil（不折成零时刻）。
+	live, err := reader.IndexConstituents(ctx, "000300.SH", inDate.AddDate(0, 1, 0))
+	require.NoError(t, err)
+	require.Len(t, live, 2)
+	liveBySymbol := make(map[string]market.IndexConstituent, len(live))
+	for _, row := range live {
+		liveBySymbol[row.Symbol] = row
+	}
+	assert.Nil(t, liveBySymbol["600519.SH"].OutDate, "时点读面不得把 NULL 的调出日折成零时刻")
+	require.NotNil(t, liveBySymbol["000001.SZ"].OutDate)
+	assert.Equal(t, outDate, *liveBySymbol["000001.SZ"].OutDate)
 }
 
 // 财报的真库腿：`ann_date` 落库、生成列 `available_date` 按它取值；

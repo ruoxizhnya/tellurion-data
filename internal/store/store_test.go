@@ -374,8 +374,9 @@ func TestIndexConstituentHistoryReturnsAllIntervals(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, rows, 2)
 	assert.Equal(t, "000001.SZ", rows[0].Symbol)
-	assert.Equal(t, out, rows[0].OutDate)
-	assert.True(t, rows[1].OutDate.IsZero(), "当前成分的 out_date 必须为零值")
+	require.NotNil(t, rows[0].OutDate)
+	assert.Equal(t, out, *rows[0].OutDate)
+	assert.Nil(t, rows[1].OutDate, "仍在指数内 ⇒ out_date 是 SQL NULL ⇒ nil，不是零时刻")
 	assert.Contains(t, db.lastSQL, "ORDER BY in_date")
 	assert.Contains(t, db.lastSQL, "index_code = $1")
 }

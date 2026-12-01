@@ -247,6 +247,7 @@ func TestMount_NewSourceConnectsWithoutCoreChanges(t *testing.T) {
 	require.Len(t, store.points, 2)
 	for _, p := range store.points {
 		assert.Equal(t, "second_source", p.Source, "落库来源必须是新源自己的名字")
+		require.NotNil(t, p.VisibleAt, "新源的点同样要过闸门（nil = 闸门没跑）")
 		assert.False(t, p.VisibleAt.IsZero(), "新源的点同样要过闸门")
 	}
 }

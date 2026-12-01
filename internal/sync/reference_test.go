@@ -345,13 +345,13 @@ func TestReferenceRunner_IndexConstituentsHistoryDerivesIntervals(t *testing.T) 
 	for _, row := range wr.historyRows {
 		bySymbol[row.Symbol] = row
 	}
-	if got := bySymbol["600519.SH"]; !got.InDate.Equal(first) || !got.OutDate.IsZero() || got.Weight != 3.2 {
+	if got := bySymbol["600519.SH"]; !got.InDate.Equal(first) || !outDateIsOpen(got.OutDate) || got.Weight != 3.2 {
 		t.Fatalf("600519.SH = %+v, want open interval from %s with latest weight", got, first)
 	}
-	if got := bySymbol["000001.SZ"]; !got.InDate.Equal(first) || !got.OutDate.Equal(second) {
+	if got := bySymbol["000001.SZ"]; !got.InDate.Equal(first) || !outDateIs(got.OutDate, second) {
 		t.Fatalf("000001.SZ = %+v, want [%s, %s)", got, first, second)
 	}
-	if got := bySymbol["600000.SH"]; !got.InDate.Equal(second) || !got.OutDate.IsZero() {
+	if got := bySymbol["600000.SH"]; !got.InDate.Equal(second) || !outDateIsOpen(got.OutDate) {
 		t.Fatalf("600000.SH = %+v, want open interval from %s", got, second)
 	}
 }

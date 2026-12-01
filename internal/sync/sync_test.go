@@ -355,8 +355,8 @@ func TestRunner_UsesPassthroughNormalizer(t *testing.T) {
 	if point.Data["close"] != 10.5 {
 		t.Fatalf("data = %v", point.Data)
 	}
-	// 透传归一不填服务器独占字段。
-	if !point.IngestTime.IsZero() || !point.VisibleAt.IsZero() {
+	// 透传归一不填服务器独占字段（`VisibleAt` 契约 v0.17.0 起是 nil = 未填写）。
+	if !point.IngestTime.IsZero() || point.VisibleAt != nil {
 		t.Fatalf("passthrough must not fill ingest_time/visible_at: %+v", point)
 	}
 }

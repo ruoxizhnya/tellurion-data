@@ -315,7 +315,7 @@ func TestProjectIsFieldForField(t *testing.T) {
 	data := map[string]any{"close": json.Number("12.5"), "note": "x"}
 
 	src := ingest.NewUnifiedDataPoint("600000.SH", "tushare", dataprotocol.DataTypeOHLCDaily, tradeTime, fixedClock(), data)
-	src.VisibleAt = visible
+	src.VisibleAt = &visible
 
 	assert.Equal(t, store.Point{
 		Symbol: "600000.SH", TradeTime: tradeTime, Source: "tushare",

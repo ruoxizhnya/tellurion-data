@@ -138,6 +138,7 @@ func TestQualityGate(t *testing.T) {
 		})})
 		require.NoError(t, err)
 		require.Len(t, gated, 1)
-		assert.Equal(t, time.Date(2026, 1, 15, 0, 0, 0, 0, time.UTC), gated[0].VisibleAt)
+		require.NotNil(t, gated[0].VisibleAt)
+		assert.Equal(t, time.Date(2026, 1, 15, 0, 0, 0, 0, time.UTC), *gated[0].VisibleAt)
 	})
 }

@@ -324,10 +324,11 @@ func TestLegacyReadBadParams(t *testing.T) {
 // 按「该指数是否已有派生区间」如实返回（不再写死 false）。
 func TestLegacyConstituentsHistoryMode(t *testing.T) {
 	day := time.Date(2026, 11, 2, 0, 0, 0, 0, time.UTC)
+	outDay := day.AddDate(0, 3, 0)
 	fake := newFakeLegacy()
 	fake.constituents = []market.IndexConstituent{
-		{IndexCode: "000300.SH", Symbol: "000001.SZ", InDate: day, OutDate: day.AddDate(0, 3, 0)},
-		{IndexCode: "000300.SH", Symbol: "600519.SH", InDate: day.AddDate(0, 3, 0)},
+		{IndexCode: "000300.SH", Symbol: "000001.SZ", InDate: day, OutDate: &outDay},
+		{IndexCode: "000300.SH", Symbol: "600519.SH", InDate: outDay},
 	}
 	fake.coverageFrom = day
 	fake.hasHistory = true

@@ -81,8 +81,8 @@ func TestFetchIndexConstituents_KeepsLatestSnapshotOnly(t *testing.T) {
 		if !row.InDate.Equal(snapshot) {
 			t.Fatalf("%s in_date = %s, want snapshot date %s", row.Symbol, row.InDate, snapshot)
 		}
-		if !row.OutDate.IsZero() {
-			t.Fatalf("%s out_date = %s, want zero (current constituents)", row.Symbol, row.OutDate)
+		if row.OutDate != nil {
+			t.Fatalf("%s out_date = %s, want nil (current constituents)", row.Symbol, row.OutDate.Format("2006-01-02"))
 		}
 		if row.IndexCode != "000300.SH" {
 			t.Fatalf("%s index_code = %q, want fallback 000300.SH", row.Symbol, row.IndexCode)

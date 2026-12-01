@@ -365,7 +365,7 @@ func (r ReconcileRules) differences(merged, chosen dataprotocol.UnifiedDataPoint
 			RuleID:    r.ruleIDFor(f, baseRuleID),
 		})
 	}
-	if !chosen.VisibleAt.Equal(other.VisibleAt) {
+	if !sameVisibleAt(chosen.VisibleAt, other.VisibleAt) {
 		diffs = append(diffs, FieldDifference{
 			Field:     VisibleAtField,
 			Chosen:    chosen.VisibleAt,
@@ -375,6 +375,18 @@ func (r ReconcileRules) differences(merged, chosen dataprotocol.UnifiedDataPoint
 		})
 	}
 	return diffs
+}
+
+// sameVisibleAt 判定两个可缺失的可见时刻是否同值（contracts v0.17.0 起是
+// `*time.Time`，nil = 闸门尚未填写）。
+//
+// 口径：都未填 = 同值（不是「两个零时刻相等」）；一边未填一边有值 = 不同值。
+// 把 nil 折成零时刻再比较，会让「未填写」与「可见于公元 1 年」混成同一个事实。
+func sameVisibleAt(a, b *time.Time) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return a.Equal(*b)
 }
 
 // ruleIDFor 返回决定某字段取值的规则 id（字段级规则优先，否则用点级规则）。

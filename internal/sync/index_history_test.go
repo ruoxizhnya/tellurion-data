@@ -28,6 +28,17 @@ func day(s string) time.Time {
 	return t
 }
 
+// outDateIs 判定区间行的调出日（contracts v0.17.0：`OutDate` 是 `*time.Time`）。
+//
+// nil = 仍在指数内，与「调出于某日」必须是两件事：拿 nil 去 .Equal 会 panic，
+// 拿零时刻顶替则会把当前成分读成一万年前就调出了（AD-11）。
+func outDateIs(got *time.Time, want time.Time) bool {
+	return got != nil && got.Equal(want)
+}
+
+// outDateIsOpen 判定开放区间：仍在指数内 ⇒ OutDate 为 nil。
+func outDateIsOpen(got *time.Time) bool { return got == nil }
+
 func rowsBySymbol(rows []market.IndexConstituent) map[string]market.IndexConstituent {
 	out := make(map[string]market.IndexConstituent, len(rows))
 	for _, row := range rows {
@@ -49,13 +60,13 @@ func TestDeriveIndexConstituentIntervals_BasicIntervals(t *testing.T) {
 	}
 	bySymbol := rowsBySymbol(rows)
 
-	if got := bySymbol["600519.SH"]; !got.InDate.Equal(first) || !got.OutDate.Equal(third) {
+	if got := bySymbol["600519.SH"]; !got.InDate.Equal(first) || !outDateIs(got.OutDate, third) {
 		t.Fatalf("600519.SH = %+v, want [%s, %s)", got, first, third)
 	}
-	if got := bySymbol["000001.SZ"]; !got.InDate.Equal(first) || !got.OutDate.Equal(second) {
+	if got := bySymbol["000001.SZ"]; !got.InDate.Equal(first) || !outDateIs(got.OutDate, second) {
 		t.Fatalf("000001.SZ = %+v, want [%s, %s)", got, first, second)
 	}
-	if got := bySymbol["600000.SH"]; !got.InDate.Equal(second) || !got.OutDate.IsZero() {
+	if got := bySymbol["600000.SH"]; !got.InDate.Equal(second) || !outDateIsOpen(got.OutDate) {
 		t.Fatalf("600000.SH = %+v, want open interval from %s", got, second)
 	}
 	if len(rows) != 3 {
@@ -88,10 +99,10 @@ func TestDeriveIndexConstituentIntervals_ReentryProducesTwoIntervals(t *testing.
 	if len(intervals) != 2 {
 		t.Fatalf("600519.SH intervals = %d (%+v), want 2", len(intervals), intervals)
 	}
-	if !intervals[0].InDate.Equal(first) || !intervals[0].OutDate.Equal(second) {
+	if !intervals[0].InDate.Equal(first) || !outDateIs(intervals[0].OutDate, second) {
 		t.Fatalf("first interval = %+v", intervals[0])
 	}
-	if !intervals[1].InDate.Equal(third) || !intervals[1].OutDate.IsZero() {
+	if !intervals[1].InDate.Equal(third) || !outDateIsOpen(intervals[1].OutDate) {
 		t.Fatalf("second interval = %+v", intervals[1])
 	}
 }
@@ -126,10 +137,10 @@ func TestDeriveIndexConstituentIntervals_SortsSnapshotsByDate(t *testing.T) {
 		t.Fatalf("derive: %v", err)
 	}
 	bySymbol := rowsBySymbol(rows)
-	if got := bySymbol["600519.SH"]; !got.InDate.Equal(first) || !got.OutDate.Equal(second) {
+	if got := bySymbol["600519.SH"]; !got.InDate.Equal(first) || !outDateIs(got.OutDate, second) {
 		t.Fatalf("600519.SH = %+v, want [%s, %s)", got, first, second)
 	}
-	if got := bySymbol["600000.SH"]; !got.InDate.Equal(second) || !got.OutDate.IsZero() {
+	if got := bySymbol["600000.SH"]; !got.InDate.Equal(second) || !outDateIsOpen(got.OutDate) {
 		t.Fatalf("600000.SH = %+v", got)
 	}
 }

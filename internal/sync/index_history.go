@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/ruoxizhnya/tellurion-contracts/domain/market"
 
@@ -131,7 +132,8 @@ func DeriveIndexConstituentIntervals(indexCode string, snapshots []ingest.IndexW
 			if _, ok := present[symbol]; ok {
 				continue
 			}
-			current.OutDate = day
+			outDate := day
+			current.OutDate = &outDate
 			closed = append(closed, *current)
 			delete(open, symbol)
 		}
@@ -152,7 +154,23 @@ func DeriveIndexConstituentIntervals(indexCode string, snapshots []ingest.IndexW
 		if out[i].Symbol != out[j].Symbol {
 			return out[i].Symbol < out[j].Symbol
 		}
-		return out[i].OutDate.Before(out[j].OutDate)
+		return outDateLess(out[i].OutDate, out[j].OutDate)
 	})
 	return out, nil
+}
+
+// outDateLess 是 `OutDate` 的稳定排序判据（contracts v0.17.0 起是 `*time.Time`）。
+//
+// `nil` = 仍在指数内（开放区间），排在最后：开放区间在时间轴上最长，排在有调出
+// 日的区间之后才能让同输入同输出。nil 与有值之间不比较大小（没有「哪个更晚」
+// 的问题，只有「还没结束」）。
+func outDateLess(a, b *time.Time) bool {
+	switch {
+	case a == nil:
+		return false
+	case b == nil:
+		return true
+	default:
+		return a.Before(*b)
+	}
 }

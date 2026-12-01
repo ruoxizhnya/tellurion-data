@@ -158,8 +158,8 @@ func TestLiveIndexConstituents(t *testing.T) {
 		if !row.InDate.Equal(snapshot) {
 			t.Fatalf("mixed snapshot dates: %s vs %s", row.InDate, snapshot)
 		}
-		if !row.OutDate.IsZero() {
-			t.Fatalf("out_date = %s, want zero", row.OutDate)
+		if row.OutDate != nil {
+			t.Fatalf("out_date = %s, want nil (current constituents)", row.OutDate.Format("2006-01-02"))
 		}
 		if seen[row.Symbol] {
 			t.Fatalf("duplicate symbol in one snapshot: %s", row.Symbol)

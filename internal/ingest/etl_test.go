@@ -125,10 +125,12 @@ func TestETLProcess_GatesAndWritesDeduplicatedPoints(t *testing.T) {
 	require.Equal(t, 1, store.calls)
 	require.Len(t, store.points, 2)
 	for _, p := range store.points {
+		require.NotNil(t, p.VisibleAt, "写面收到的点必须已落可见时刻（nil = 闸门未填写）")
 		assert.False(t, p.VisibleAt.IsZero(), "写面收到的点必须已落可见时刻")
 		assert.Equal(t, clock(), p.IngestTime, "IngestTime 必须来自注入时钟")
 	}
-	assert.Equal(t, time.Date(2026, 1, 15, 0, 0, 0, 0, time.UTC), store.points[0].VisibleAt)
+	require.NotNil(t, store.points[0].VisibleAt)
+	assert.Equal(t, time.Date(2026, 1, 15, 0, 0, 0, 0, time.UTC), *store.points[0].VisibleAt)
 }
 
 // overwrite 只在显式 true 时下传；缺省保持「同键异内容整批回滚」的审计语义。

@@ -19,9 +19,13 @@ func reconcilePoint(source string, ingest time.Time, data map[string]interface{}
 		DataType:   dataprotocol.DataTypeOHLCDaily,
 		Data:       data,
 		IngestTime: ingest,
-		VisibleAt:  time.Date(2026, 1, 15, 7, 0, 0, 0, time.UTC),
+		VisibleAt:  visibleAtPtr(time.Date(2026, 1, 15, 7, 0, 0, 0, time.UTC)),
 	}
 }
+
+// visibleAtPtr 造一个已填写的可见时刻（契约 v0.17.0 起 `VisibleAt` 是 `*time.Time`，
+// nil = 闸门未填写，不能拿零时刻冒充）。
+func visibleAtPtr(t time.Time) *time.Time { return &t }
 
 // TestDualSource 是 D-12（`I-V05.P5`）的门禁：同键异值必须按规则选出唯一值并留痕，
 // 规则无法裁决必须报错（不猜），同键同值不得产生冲突记录。
@@ -189,11 +193,25 @@ func TestDualSource(t *testing.T) {
 		require.NoError(t, err)
 		first := reconcilePoint("tushare", older, map[string]interface{}{"close": 10.4})
 		second := reconcilePoint("mootdx", newer, map[string]interface{}{"close": 10.4})
-		second.VisibleAt = second.VisibleAt.Add(30 * time.Minute)
+		second.VisibleAt = visibleAtPtr(second.VisibleAt.Add(30 * time.Minute))
 
 		got, err := Reconcile([]dataprotocol.UnifiedDataPoint{first, second}, rules)
 		require.NoError(t, err)
 		require.Len(t, got.Conflicts, 1, "同值但可见时刻不同仍是冲突")
+		require.Len(t, got.Conflicts[0].Differences, 1)
+		assert.Equal(t, VisibleAtField, got.Conflicts[0].Differences[0].Field)
+	})
+
+	t.Run("一方未填写可见时刻也算不同值", func(t *testing.T) {
+		rules, err := NewReconcileRules(map[string]int{"tushare": 0, "mootdx": 1}, nil)
+		require.NoError(t, err)
+		first := reconcilePoint("tushare", older, map[string]interface{}{"close": 10.4})
+		second := reconcilePoint("mootdx", newer, map[string]interface{}{"close": 10.4})
+		second.VisibleAt = nil
+
+		got, err := Reconcile([]dataprotocol.UnifiedDataPoint{first, second}, rules)
+		require.NoError(t, err)
+		require.Len(t, got.Conflicts, 1, "nil（未填写）与有值不是同一个事实，不能比较成相等")
 		require.Len(t, got.Conflicts[0].Differences, 1)
 		assert.Equal(t, VisibleAtField, got.Conflicts[0].Differences[0].Field)
 	})

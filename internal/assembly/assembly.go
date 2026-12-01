@@ -218,6 +218,11 @@ func (w *Writer) Write(ctx context.Context, req Request) (Result, error) {
 //
 // 字段顺序不进这里——投影必须恒等，任何「顺手补个默认值」都会让
 // `store` 的内容比对对着一个被改过的行判定「换源了」。
+//
+// 唯一的形态转换是 `VisibleAt`：契约侧自 v0.17.0 起是 `*time.Time`（nil = 闸门
+// 尚未填写），写面侧是值类型。nil 折成**零值**而不是 `now()`/`TradeTime`——
+// `BulkInsert` 的整批门会把零值整批拒收（`ErrVisibleAtMissing`），这是有意的
+// fail-closed：补一个默认可见时刻等于伪造 PIT 事实。
 func Project(p ingest.UnifiedDataPoint) store.Point {
 	return store.Point{
 		Symbol:     p.Symbol,
@@ -226,8 +231,16 @@ func Project(p ingest.UnifiedDataPoint) store.Point {
 		DataType:   p.DataType,
 		Data:       p.Data,
 		IngestTime: p.IngestTime,
-		VisibleAt:  p.VisibleAt,
+		VisibleAt:  derefTime(p.VisibleAt),
 	}
+}
+
+// derefTime 把可缺失的可见时刻折成值类型；nil ⇒ 零值（由写面整批门拒收）。
+func derefTime(t *time.Time) time.Time {
+	if t == nil {
+		return time.Time{}
+	}
+	return *t
 }
 
 // ProjectAll 是 `Project` 的切片形态；nil/空切片返回空切片而不是 nil，

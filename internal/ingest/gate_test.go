@@ -38,7 +38,8 @@ func TestGatePointsAcceptsWhenDeclaredAnchorPresent(t *testing.T) {
 	gated, err := GatePoints(decl, points)
 	require.NoError(t, err)
 	require.Len(t, gated, 1)
-	assert.Equal(t, time.Date(2026, 1, 15, 0, 0, 0, 0, time.UTC), gated[0].VisibleAt)
+	require.NotNil(t, gated[0].VisibleAt, "闸门放行必须落一个非 nil 的可见时刻")
+	assert.Equal(t, time.Date(2026, 1, 15, 0, 0, 0, 0, time.UTC), *gated[0].VisibleAt)
 }
 
 // 锚点列缺失 ⇒ 整批拒收，且**不许回落到其他任何列**：
@@ -95,7 +96,8 @@ func TestGatePointsReservedTradeTimeAnchor(t *testing.T) {
 	valid := []UnifiedDataPoint{{Symbol: "600519.SH", TradeTime: time.Date(2026, 1, 15, 0, 0, 0, 0, time.UTC)}}
 	gated, err := GatePoints(decl, valid)
 	require.NoError(t, err)
-	assert.Equal(t, valid[0].TradeTime, gated[0].VisibleAt)
+	require.NotNil(t, gated[0].VisibleAt)
+	assert.Equal(t, valid[0].TradeTime, *gated[0].VisibleAt)
 
 	_, err = GatePoints(decl, []UnifiedDataPoint{{Symbol: "600519.SH"}})
 	require.Error(t, err)
@@ -123,7 +125,7 @@ func TestGatePointsDoesNotMutateInput(t *testing.T) {
 	in := []UnifiedDataPoint{gatePoint("600519.SH", map[string]interface{}{"trade_date": "2026-01-15"})}
 	_, err := GatePoints(decl, in)
 	require.NoError(t, err)
-	assert.True(t, in[0].VisibleAt.IsZero())
+	assert.Nil(t, in[0].VisibleAt, "闸门只填拷贝：输入仍是「未填写」")
 }
 
 // 不声明锚点列的声明本身不配当闸门输入（注册门应当拦住它，这里双保险）。

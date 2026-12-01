@@ -91,6 +91,7 @@ func TestGovernanceSource(t *testing.T) {
 	penalty := bySymbol["600519.SH"]
 	assert.Equal(t, "governance_penalty", penalty.Data["ann_type"])
 	assert.Equal(t, "P-1", penalty.Data["ann_id"])
+	require.NotNil(t, penalty.VisibleAt, "公告时间必须被写侧闸门落成 VisibleAt（非 nil）")
 	assert.False(t, penalty.VisibleAt.IsZero(), "公告时间必须被写侧闸门落成 VisibleAt")
 	unlock := bySymbol["000001.SZ"]
 	assert.Equal(t, "governance_unlock", unlock.Data["ann_type"])
