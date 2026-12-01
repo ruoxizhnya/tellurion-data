@@ -120,6 +120,33 @@ func requireSameBars(t *testing.T, want, got map[string][]market.OHLCV) {
 	}
 }
 
+// TestExportParquetKeepsMissingTurnover 钉住导出腿的缺失语义（`DATA-OHLCV-NULLABLE-FIELDS`）：
+// 缺成交额 / 缺交易日数的行**能被导出**（缺是合法源端行为，不是坏行），落湖后读回仍是
+// `nil` 而不是 0。反证：`lakeRowsForExport` 把 nil 折成 0 ⇒ 本用例红。
+func TestExportParquetKeepsMissingTurnover(t *testing.T) {
+	bar := dailyBar("600000.SH", utcDay(2026, 10, 22), 10)
+	bar.Turnover = nil
+	bar.TradeDays = nil
+	ds := exportFixture(t, utcDay(2026, 10, 24), "1d:2026-10-23+n=1#c=0123456789abcdef",
+		map[string][]market.OHLCV{"600000.SH": {bar}})
+
+	root := t.TempDir()
+	exported, err := BuildExport(ds, exportFormatParquet, WithLakeRoot(root), WithExportStagingParent(t.TempDir()))
+	require.NoError(t, err, "缺成交额是合法源端行为，不许让整条导出失败")
+
+	read, err := lake.ReadHeap(lake.ManifestPath(root, exported.Package.Lake.Partition, exported.Package.Lake.ContentHash))
+	require.NoError(t, err)
+	require.Len(t, read.Rows, 1)
+	require.Nil(t, read.Rows[0].Turnover, "缺成交额必须写成 NULL，不许折 0")
+	require.Nil(t, read.Rows[0].TradeDays, "缺交易日数必须写成 NULL，不许折 0")
+
+	gotBars, _, err := projectLakeRows(read.Rows, exportDailyFrequency)
+	require.NoError(t, err)
+	require.Len(t, gotBars["600000.SH"], 1)
+	require.Nil(t, gotBars["600000.SH"][0].Turnover, "读回仍是 nil（不是 0）")
+	require.Nil(t, gotBars["600000.SH"][0].TradeDays)
+}
+
 func TestExportParquet(t *testing.T) {
 	ds, _ := parquetFixture(t)
 	root := t.TempDir()
