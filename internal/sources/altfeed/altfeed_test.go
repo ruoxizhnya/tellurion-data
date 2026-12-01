@@ -162,7 +162,7 @@ func TestParseRaw_RejectsMalformedRows(t *testing.T) {
 	good := rawBar{D: "20260302", PO: "1.00", PH: "2.00", PL: "0.50", PC: "1.50", VolLot: "10", AmtK: "3", TD: "7"}
 
 	t.Run("happy path converts units", func(t *testing.T) {
-		got, err := parseRaw(good)
+		got, err := parseRaw(good, fieldsFor(DefaultVolumeScale))
 		require.NoError(t, err)
 		assert.Equal(t, float64(1000), got.data["volume"])
 		assert.Equal(t, float64(3000), got.data["turnover"])
@@ -171,7 +171,7 @@ func TestParseRaw_RejectsMalformedRows(t *testing.T) {
 	t.Run("missing amount is absent", func(t *testing.T) {
 		raw := good
 		raw.AmtK = "  "
-		got, err := parseRaw(raw)
+		got, err := parseRaw(raw, fieldsFor(DefaultVolumeScale))
 		require.NoError(t, err)
 		_, ok := got.data["turnover"]
 		assert.False(t, ok)
@@ -180,7 +180,7 @@ func TestParseRaw_RejectsMalformedRows(t *testing.T) {
 	t.Run("bad date", func(t *testing.T) {
 		raw := good
 		raw.D = "2026-03-02"
-		_, err := parseRaw(raw)
+		_, err := parseRaw(raw, fieldsFor(DefaultVolumeScale))
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "YYYYMMDD")
 	})
@@ -188,10 +188,34 @@ func TestParseRaw_RejectsMalformedRows(t *testing.T) {
 	t.Run("empty price is not zero", func(t *testing.T) {
 		raw := good
 		raw.PC = ""
-		_, err := parseRaw(raw)
+		_, err := parseRaw(raw, fieldsFor(DefaultVolumeScale))
 		require.Error(t, err)
 		assert.True(t, strings.Contains(err.Error(), `"pc"`))
 	})
+}
+
+// 换算读声明：声明 250 股/手 时数据必须跟着变——硬写 ×100 会红。
+//
+// 这条是 DATA-SCHEMA-UNIT-GATE「换算关系要能被验证，而不仅被声明」的判据：
+// 换算系数只有一个来源（schemaFor 的 SourceUnit/Scale），代码侧只调 Convert。
+func TestAltfeed_VolumeFollowsDeclaredScale(t *testing.T) {
+	a := newScaledAdapter("altfeed_scaled", true, 250)
+
+	field := a.fields["volume"]
+	assert.Equal(t, "share", field.Unit)
+	assert.Equal(t, "lot", field.SourceUnit)
+	assert.Equal(t, 250.0, field.Scale, "声明里的系数必须就是代码用的那个")
+
+	resp, err := a.Fetch(context.Background(), ingest.FetchRequest{
+		DataType:  ingest.DataTypeOHLCDaily,
+		Symbols:   []string{SymbolFull},
+		StartDate: day(0),
+		EndDate:   day(0),
+	})
+	require.NoError(t, err)
+	require.Len(t, resp.Items, 1)
+	// 源侧 1000 手 ⇒ 1000 × 250 股（不是 ×100）。
+	assert.Equal(t, float64(1000)*250, resp.Items[0].Data["volume"])
 }
 
 // day 返回本夹具第 i 个交易日的日期（与 altfeed 的合成锚点一致）。

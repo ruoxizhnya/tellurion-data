@@ -44,7 +44,7 @@ func (a *specAdapter) Declarations() []ConnectorDeclaration {
 
 func (a *specAdapter) Schema(dataType string) (DataSchema, error) {
 	return DataSchema{DataType: dataType, Fields: []SchemaField{
-		{Name: "close", Type: "float", Required: true},
+		{Name: "close", Type: "float", Required: true, Unit: "yuan"},
 	}}, nil
 }
 

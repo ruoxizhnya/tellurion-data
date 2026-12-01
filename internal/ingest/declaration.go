@@ -58,7 +58,15 @@ type SchemaField struct {
 	Name     string
 	Type     string
 	Required bool
-	Unit     string // "yuan" | "percent" | "share" | ""
+	// Unit 是**规范层**单位（"yuan" | "percent" | "share" | "usd"）。
+	// 必填数值列不声明会被注册门拒（ErrUnitUndetermined）。
+	Unit string
+	// SourceUnit 是**源侧**单位（如 "lot" / "thousand_yuan"）；留空表示源单位
+	// 就是 Unit（没有换算点）。
+	SourceUnit string
+	// Scale 是「源单位 → 规范单位」的换算系数；<=0 视为不换算（与 SourceUnit 留空同义）。
+	// 模块必须用 Convert 换算，不许在 adapter 里另写常数。
+	Scale float64
 }
 
 // DataSchema 声明某个数据类型在 wire 上的字段形状。
@@ -106,6 +114,8 @@ type Registry struct {
 	chains     map[string][]string
 	// specs 是模块在挂载期声明的写面形状（DATA-WRITE-SPEC-REGISTRY）。
 	specs []WriteSpec
+	// unitWarnings 是「单位不可判、标记待补」的列（关闸模块才允许出现）。
+	unitWarnings []string
 }
 
 // NewRegistry 返回空注册表。
@@ -132,12 +142,20 @@ func (r *Registry) Register(c Connector) error {
 	if err := validateDeclarations(c); err != nil {
 		return err
 	}
+	// 单位门（DATA-SCHEMA-UNIT-GATE）：必填数值列必须声明单位且与规范口径一致，
+	// 换算系数与单位声明自洽。写错 / 未声明都在**注册期**拒，不等到写库；
+	// 关闸模块（无法实测单位）只记进 UnitWarnings，标记待补。
+	unitWarnings, err := validateSchemaUnits(c)
+	if err != nil {
+		return err
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if _, dup := r.connectors[name]; dup {
 		return fmt.Errorf("%w: %s", ErrAlreadyRegistered, name)
 	}
 	r.connectors[name] = c
+	r.unitWarnings = append(r.unitWarnings, unitWarnings...)
 	// 兜底链按登记顺序追加（先登记 = 先尝试）。追加去重：同一 connector
 	// 重复声明同一类型会被注册门拒掉，这里的去重只防 SetChain 之后的登记。
 	for _, dt := range c.SupportedTypes() {

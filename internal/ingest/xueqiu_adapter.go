@@ -50,7 +50,7 @@ func (a *XueqiuAdapter) Schema(dataType string) (DataSchema, error) {
 		return DataSchema{
 			DataType: DataTypeHotSearch,
 			Fields: []SchemaField{
-				{Name: "rank", Type: "int", Required: true},
+				{Name: "rank", Type: "int", Required: true, Unit: "count"},
 				{Name: "keyword", Type: "string", Required: true},
 				{Name: "heat", Type: "float", Required: false},
 			},

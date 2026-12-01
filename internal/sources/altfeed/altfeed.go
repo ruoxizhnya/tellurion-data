@@ -82,13 +82,40 @@ type rawBar struct {
 // adapter 是夹具本体。
 type adapter struct {
 	ingest.AdapterBase
+	// volumeScale 是「手 → 股」的换算系数；它同时进声明（Schema 的 Scale）和
+	// 换算（parseRaw 走 SchemaField.Convert），两边只有一个来源。
+	volumeScale float64
+	// fields 是本模块自己的规范层声明（含 Scale），Fetch 换算时按它走。
+	fields map[string]ingest.SchemaField
 }
 
 // compile-time proof：注册面 4 方法 + 运行时面 9 方法都齐。
 var _ ingest.DataSourceAdapter = (*adapter)(nil)
 
 func newAdapter(c ingest.MountContext) (ingest.DataSourceAdapter, error) {
-	return &adapter{AdapterBase: ingest.NewAdapterBase(ModuleName, c.Settings.Bool(EnabledSetting))}, nil
+	return newScaledAdapter(ModuleName, c.Settings.Bool(EnabledSetting), DefaultVolumeScale), nil
+}
+
+// DefaultVolumeScale 是「手 → 股」的默认换算系数（1 手 = 100 股）。
+const DefaultVolumeScale = 100
+
+// newScaledAdapter 造一个换算系数可替换的夹具（用例用它证明换算真的读声明）。
+func newScaledAdapter(name string, enabled bool, volumeScale float64) *adapter {
+	return &adapter{
+		AdapterBase: ingest.NewAdapterBase(name, enabled),
+		volumeScale: volumeScale,
+		fields:      fieldsFor(volumeScale),
+	}
+}
+
+// fieldsFor 造规范层字段声明：换算是声明的一部分（SourceUnit + Scale）。
+func fieldsFor(volumeScale float64) map[string]ingest.SchemaField {
+	schema := schemaFor(volumeScale)
+	fields := make(map[string]ingest.SchemaField, len(schema.Fields))
+	for _, field := range schema.Fields {
+		fields[field.Name] = field
+	}
+	return fields
 }
 
 // SupportedTypes implements ingest.Connector.
@@ -116,23 +143,29 @@ func (a *adapter) Declarations() []ingest.ConnectorDeclaration {
 // 单位口径与 `market.OHLCV` 一致（元 / 股），换算在 `parseRaw` 一处完成。
 func (a *adapter) Schema(dataType string) (ingest.DataSchema, error) {
 	if dataType != ingest.DataTypeOHLCDaily {
-		return ingest.DataSchema{}, fmt.Errorf("%w: %s does not serve %s", ingest.ErrUnsupported, ModuleName, dataType)
+		return ingest.DataSchema{}, fmt.Errorf("%w: %s does not serve %s", ingest.ErrUnsupported, a.Name(), dataType)
 	}
+	return schemaFor(a.volumeScale), nil
+}
+
+// schemaFor 是单位声明的**唯一来源**：`parseRaw` 从同一份声明里取 Scale 做换算。
+func schemaFor(volumeScale float64) ingest.DataSchema {
 	return ingest.DataSchema{
-		DataType: dataType,
+		DataType: ingest.DataTypeOHLCDaily,
 		Fields: []ingest.SchemaField{
 			{Name: "open", Type: "float", Required: true, Unit: "yuan"},
 			{Name: "high", Type: "float", Required: true, Unit: "yuan"},
 			{Name: "low", Type: "float", Required: true, Unit: "yuan"},
 			{Name: "close", Type: "float", Required: true, Unit: "yuan"},
-			{Name: "volume", Type: "float", Required: true, Unit: "share"},
-			{Name: "turnover", Type: "float", Required: false, Unit: "yuan"},
+			// 源侧按「手」报量，规范层按「股」：换算系数写在声明里，代码只调 Convert。
+			{Name: "volume", Type: "float", Required: true, Unit: "share", SourceUnit: "lot", Scale: volumeScale},
+			{Name: "turnover", Type: "float", Required: false, Unit: "yuan", SourceUnit: "thousand_yuan", Scale: 1000},
 			// trade_days 是「上市以来第几个交易日」：本夹具自带这一列，
 			// 于是干净标的能走完整读面；不提供它的源会撞上兼容读面的
 			// NULL 容忍问题（ADR-0016 记录的裂缝）。
 			{Name: "trade_days", Type: "int", Required: false},
 		},
-	}, nil
+	}
 }
 
 // Type implements ingest.DataSourceAdapter.
@@ -173,7 +206,7 @@ func (a *adapter) Fetch(_ context.Context, req ingest.FetchRequest) (*ingest.Fet
 	dropped := 0
 	for _, symbol := range req.Symbols {
 		for i, day := range days {
-			parsed, err := parseRaw(syntheticRaw(symbol, i, day))
+			parsed, err := parseRaw(syntheticRaw(symbol, i, day), a.fields)
 			if err != nil {
 				// 源侧形态坏掉的行不写「半条」：跳过并计数，由 Metadata 显式
 				// 暴露（静默丢行与「本来就没有这一天」必须可分辨）。
@@ -209,7 +242,7 @@ type canonicalBar struct {
 // 缺失语义（与写面约定一致）：
 //   - `amt_k` 空串或不可解析 ⇒ **不写** `turnover` 键（未披露 ≠ 成交额 0）；
 //   - 价格 / 成交量缺了就解析不出这条 bar，返回错误由调用方计数丢弃。
-func parseRaw(r rawBar) (canonicalBar, error) {
+func parseRaw(r rawBar, fields map[string]ingest.SchemaField) (canonicalBar, error) {
 	date, err := time.Parse("20060102", strings.TrimSpace(r.D))
 	if err != nil {
 		return canonicalBar{}, fmt.Errorf("%s: date %q is not YYYYMMDD: %w", ModuleName, r.D, err)
@@ -234,19 +267,20 @@ func parseRaw(r rawBar) (canonicalBar, error) {
 	if err != nil {
 		return canonicalBar{}, err
 	}
+	// 换算只走声明：系数写在 schemaFor 的 Scale 里，这里不许再出现常数。
 	data := map[string]interface{}{
 		"open":   open,
 		"high":   high,
 		"low":    low,
 		"close":  close,
-		"volume": volLot * 100, // 手 → 股
+		"volume": fields["volume"].Convert(volLot),
 	}
 	if strings.TrimSpace(r.AmtK) != "" {
 		amt, err := parseDecimal("amt_k", r.AmtK)
 		if err != nil {
 			return canonicalBar{}, err
 		}
-		data["turnover"] = amt * 1000 // 千元 → 元
+		data["turnover"] = fields["turnover"].Convert(amt)
 	}
 	if strings.TrimSpace(r.TD) != "" {
 		days, err := strconv.Atoi(strings.TrimSpace(r.TD))
