@@ -41,6 +41,9 @@ func TestRouteTableEqualsServedPolicy(t *testing.T) {
 		"GET /datasets/{hash}",
 		"GET /datasets/{hash}/export",
 		"GET /datasets/{hash}/identity",
+		// 声明驱动读面（DATA-READ-SPEC-REGISTRY）：一条路由服务所有声明了
+		// 读面形状的 data_type。加了路由就必须进这张表——它同时是受管面清单。
+		"GET /declared/{data_type}",
 		"GET /healthz",
 		"GET /index/{code}/constituents",
 		"GET /ohlcv/{symbol}",

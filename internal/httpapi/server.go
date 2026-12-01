@@ -39,6 +39,7 @@ type Server struct {
 	agg        *serving.Aggregator
 	points     *assembly.Writer
 	legacy     serving.LegacyReader
+	declared   serving.DeclaredReader
 	evidence   EvidenceArchive
 	exports    serving.ExportStore
 	sync       syncjob.Store
@@ -163,6 +164,10 @@ func (s *Server) routes() []routeSpec {
 		// 是 core 自己的表（DDL/写者/读者都在 core），本服务不补空表、不冒充
 		// 读面（归属裁决，见 core 的 handlers_fundamental.go）。
 		{"GET /ohlcv/{symbol}", s.handleLegacyOHLCV},
+		// 声明驱动读面（DATA-READ-SPEC-REGISTRY）：新 data_type 只要在挂载期
+		// 声明了读面形状就能从这里读，不必往本文件加路由或方法。请求只能选
+		// data_type 与时间窗，不能指定表/列——没声明的一律 404。
+		{"GET /declared/{data_type}", s.handleDeclaredRead},
 		{"GET /stocks", s.handleLegacyStocks},
 		{"GET /index/{code}/constituents", s.handleLegacyConstituents},
 		{"GET /api/v1/trading/calendar", s.handleLegacyCalendar},
@@ -510,6 +515,9 @@ var sentinelCodes = []struct {
 	// 消费方据此拒绝复用 / 拒绝把该 hash 当成某一版数据的身份。
 	{serving.ErrIdentityNotRegistered, http.StatusNotFound, "dataset_identity_not_registered"},
 	{serving.ErrEvidenceNotFound, http.StatusNotFound, "evidence_not_found"},
+	// 声明驱动读面（DATA-READ-SPEC-REGISTRY）：没声明读面形状就是一个明确的
+	// 装配事实（404），不是「该区间没有数据」（那是 200 + 空数组）。
+	{serving.ErrDataTypeNotDeclared, http.StatusNotFound, "data_type_not_declared"},
 	{serving.ErrSnapshotMismatch, http.StatusInternalServerError, "snapshot_mismatch"},
 	// 导出面（ADR-042 D6/D10）：两者都是**完整性**失败（快照被篡改 / 对象被改），
 	// 不是调用方参数错误，所以是 500 + 明确码，而不是 4xx。

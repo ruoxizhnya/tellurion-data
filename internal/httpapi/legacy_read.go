@@ -36,6 +36,12 @@ import (
 // 与供给面（`/datasets/resolve`）的分工：这里**不做** PIT 过滤、频率聚合、
 // 快照哈希，只按表读、按旧字段名编码。任何新调用方都应该用供给面。
 
+// WithDeclaredReads 注入声明驱动读面端口（DATA-READ-SPEC-REGISTRY）。
+// nil = 没有声明任何新 data_type（`GET /declared/{data_type}` 503，其余面不受影响）。
+func WithDeclaredReads(reader serving.DeclaredReader) Option {
+	return func(s *Server) { s.declared = reader }
+}
+
 // WithLegacyReader 注入 G3 只读兼容面的端口。nil = 未接线 ⇒ 这组端点 503。
 func WithLegacyReader(reader serving.LegacyReader) Option {
 	return func(s *Server) { s.legacy = reader }

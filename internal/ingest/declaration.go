@@ -114,6 +114,8 @@ type Registry struct {
 	chains     map[string][]string
 	// specs 是模块在挂载期声明的写面形状（DATA-WRITE-SPEC-REGISTRY）。
 	specs []WriteSpec
+	// readSpecs 是模块在挂载期声明的读面形状（DATA-READ-SPEC-REGISTRY）。
+	readSpecs []ReadSpec
 	// unitWarnings 是「单位不可判、标记待补」的列（关闸模块才允许出现）。
 	unitWarnings []string
 }

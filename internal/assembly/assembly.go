@@ -293,6 +293,50 @@ func WriteSpecs(reg *ingest.Registry) []store.WriteSpec {
 	return toStoreWriteSpecs(reg.WriteSpecs())
 }
 
+// ReadSpecs 把「写面形状 + 读面声明」拼成可执行的读面形状（DATA-READ-SPEC-REGISTRY）。
+//
+// 列集从 WriteSpec 派生（读面不重复声明列），`Omit` 在这里从列集里去掉，
+// 排序键 = 写面 PK（保证同输入同顺序）。没有任何读面声明时返回 nil。
+func ReadSpecs(reg *ingest.Registry) []store.ReadSpec {
+	if reg == nil {
+		return nil
+	}
+	writes := make(map[string]ingest.WriteSpec)
+	for _, spec := range reg.WriteSpecs() {
+		writes[spec.DataType] = spec
+	}
+	declared := reg.ReadSpecs()
+	if len(declared) == 0 {
+		return nil
+	}
+	out := make([]store.ReadSpec, 0, len(declared))
+	for _, read := range declared {
+		write, ok := writes[read.DataType]
+		if !ok {
+			continue
+		}
+		omit := make(map[string]bool, len(read.Omit))
+		for _, col := range read.Omit {
+			omit[col] = true
+		}
+		cols := make([]string, 0, len(write.Columns))
+		for _, col := range write.Columns {
+			if !omit[col] {
+				cols = append(cols, col)
+			}
+		}
+		out = append(out, store.ReadSpec{
+			DataType:      read.DataType,
+			Table:         write.Table,
+			Columns:       cols,
+			KeyColumns:    append([]string(nil), write.PK...),
+			TimeColumn:    read.TimeColumn,
+			VisibleColumn: read.VisibleColumn,
+		})
+	}
+	return out
+}
+
 // toStoreWriteSpecs 把接入面的声明形状转成写面形状（两个包各自持有一份，
 // 刻意不互相 import：`store` 依赖 `ingest` 的可见性语义，反向依赖会成环）。
 func toStoreWriteSpecs(specs []ingest.WriteSpec) []store.WriteSpec {

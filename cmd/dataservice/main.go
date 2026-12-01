@@ -442,8 +442,19 @@ func build(authOption httpapi.Option) (*httpapi.Server, func(), error) {
 	// 保留期清理与作业循环同一条 ctx：进程关停时一起停。
 	go startEvidencePurgeWhenReady(jobCtx, &schemaReady, evidenceArchive, retentionDays)
 
+	// 声明驱动读面（DATA-READ-SPEC-REGISTRY）：形状来自模块的写面 + 读面声明，
+	// 本文件不再按 data_type 逐个接线。声明坏了是装配错误 ⇒ 拒绝启动。
+	declaredReader, declErr := store.NewDeclaredReader(st, assembly.ReadSpecs(registry))
+	if declErr != nil {
+		stopJobs()
+		stopRetry()
+		pool.Close()
+		return nil, nil, declErr
+	}
+
 	server := httpapi.New(agg, authorizer,
 		httpapi.WithPoints(points),
+		httpapi.WithDeclaredReads(declaredReader),
 		httpapi.WithEvidence(evidenceArchive),
 		// G3 只读兼容面：core 旧读链的 7 条路由，读同一批表（只读）。
 		httpapi.WithLegacyReader(st),

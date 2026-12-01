@@ -47,6 +47,7 @@ var servedPolicy = kithttp.MustNewPolicy(map[string]kithttp.Rule{
 	// `GET /fundamental/{symbol}` 已于 2026-11-12 删除（归属裁决：基本面是
 	// core 自己的表，本服务不再提供 market 读面）。
 	"GET /ohlcv/{symbol}":            {Roles: []string{"service", "viewer", "trader", "admin"}},
+	"GET /declared/{data_type}":      {Roles: []string{"service", "viewer", "trader", "admin"}},
 	"GET /stocks":                    {Roles: []string{"service", "viewer", "trader", "admin"}},
 	"GET /index/{code}/constituents": {Roles: []string{"service", "viewer", "trader", "admin"}},
 	"GET /api/v1/trading/calendar":   {Roles: []string{"service", "viewer", "trader", "admin"}},

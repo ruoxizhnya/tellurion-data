@@ -86,6 +86,10 @@ type SourceModule struct {
 	// `internal/schema` 的 DDL 里登记且属于可写 A 集，否则挂载期就拒。
 	// 已由内置 connector 服务的 data_type 不许再声明（避免两套形状抢同一类型）。
 	WriteSpecs []WriteSpec
+	// ReadSpecs 声明**读面**形状（DATA-READ-SPEC-REGISTRY）：只补「区间列 +
+	// 可见时间锚点 + 不暴露的列」，列集派生自同名的 WriteSpec。不声明 ⇒ 该
+	// data_type 进得来、读不出去（`GET /declared/{data_type}` 404）。
+	ReadSpecs []ReadSpec
 }
 
 var (
@@ -185,6 +189,11 @@ func Mount(transports Transports, cfg MountConfig) (*Registry, error) {
 	// 写面形状声明：挂载期校验（结构 + 表已登记且在 A 集 + 不许覆盖内置类型），
 	// 通过后挂到注册表上，由装配层交给写面（DATA-WRITE-SPEC-REGISTRY）。
 	if err := attachWriteSpecs(reg, order, known, built); err != nil {
+		return nil, err
+	}
+	// 读面形状声明：派生自写面声明（同一张表），只补区间列 + 可见时间锚点。
+	// 顺序不能反——读面校验要按 data_type 查写面声明。
+	if err := attachReadSpecs(reg, order, known); err != nil {
 		return nil, err
 	}
 

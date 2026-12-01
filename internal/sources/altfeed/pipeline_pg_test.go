@@ -90,19 +90,33 @@ func newScratch(t *testing.T) *scratch {
 // 剩下的全是既有代码（挂载面 → ETL → 写面）。
 func (s *scratch) runner(t *testing.T) *syncjob.Runner {
 	t.Helper()
+	_, runner := s.mount(t)
+	return runner
+}
+
+// mount 与 runner 同一套装配，额外把注册表带出来：读面声明（DATA-READ-SPEC-REGISTRY）
+// 要从它取形状，读面用例不能自己手抄一份。
+//
+// `sources` 省略时挂 altfeed；读面用例要挂探针模块，显式传名字。
+func (s *scratch) mount(t *testing.T, sources ...string) (*ingest.Registry, *syncjob.Runner) {
+	t.Helper()
 	require.NoError(t, altfeed.Register())
 
-	cfg, err := ingest.ParseMountConfig([]string{
-		"DATA_SOURCES=altfeed",
-		"DATA_SOURCE_ALTFEED_ENABLED=true",
-	})
+	if len(sources) == 0 {
+		sources = []string{"altfeed"}
+	}
+	cfgLines := []string{"DATA_SOURCES=" + strings.Join(sources, ",")}
+	for _, name := range sources {
+		cfgLines = append(cfgLines, "DATA_SOURCE_"+strings.ToUpper(name)+"_ENABLED=true")
+	}
+	cfg, err := ingest.ParseMountConfig(cfgLines)
 	require.NoError(t, err)
 
 	reg, err := assembly.Mount(ingest.Transports{}, cfg)
 	require.NoError(t, err)
 
 	clock := func() time.Time { return time.Date(2026, 3, 9, 0, 0, 0, 0, time.UTC) }
-	return syncjob.NewRunner(assembly.Pipeline(reg, s.writer, clock))
+	return reg, syncjob.NewRunner(assembly.Pipeline(reg, s.writer, clock))
 }
 
 func runJob(t *testing.T, runner *syncjob.Runner, jobType string, symbols []string) (ingest.ProcessResult, error) {
@@ -264,6 +278,99 @@ func TestAcceptance_UndisclosedTurnoverLandsAsNullAndReadsBackAsNil(t *testing.T
 // floatPtr 造一个可空成交额（nil 表示「未披露」）。
 func floatPtr(v float64) *float64 { return &v }
 
+// 声明驱动读面（DATA-READ-SPEC-REGISTRY）：**只有登记 + 声明**，新 data_type
+// 就能从 `GET /declared/{data_type}` 读出来，不写任何 serving 代码。
+//
+// 同时钉住三条与写面一致的口径：
+//   - NULL 原样出（未披露 ⇒ `nil`/`null`，不是 0）；
+//   - PIT 由**声明的锚点列**推（`visible_at <= as_of`），被挡下的行计数返回；
+//   - 没声明读面形状的 data_type ⇒ `ErrDataTypeNotDeclared`（404），不是空结果。
+//
+// 反证：把 `ReadSpecs` 声明删掉 ⇒ 本用例第一步就红（`DeclaredDataTypes` 为空）；
+// 把读面 SQL 改成 `COALESCE(turnover, 0)` ⇒ 第二行拿到 0 而不是 nil。
+func TestAcceptance_DeclaredReadFaceServesNewDataType(t *testing.T) {
+	registerProbeModules(t)
+	s := newScratch(t)
+	reg, runner := s.mount(t, probeModuleName)
+
+	const symbol = "600519.SH"
+	_, err := runJob(t, runner, probeDataType, []string{symbol})
+	require.NoError(t, err)
+
+	declared, err := store.NewDeclaredReader(s.reader, assembly.ReadSpecs(reg))
+	require.NoError(t, err)
+	require.Equal(t, []string{probeDataType}, declared.DeclaredDataTypes(),
+		"只有声明了读面形状的 data_type 才可读（noSpec 那个没声明）")
+
+	from := time.Date(2026, 3, 2, 0, 0, 0, 0, time.UTC)
+	to := time.Date(2026, 3, 6, 0, 0, 0, 0, time.UTC)
+	asOf := time.Date(2026, 3, 9, 0, 0, 0, 0, time.UTC)
+
+	read, err := declared.ReadDeclared(context.Background(), probeDataType, from, to, asOf)
+	require.NoError(t, err)
+	require.Len(t, read.Rows, 2)
+	require.Zero(t, read.Dropped)
+	require.Equal(t, []string{"symbol", "trade_date", "open", "high", "low", "close", "volume", "turnover", "visible_at"},
+		read.Columns, "列集派生自写面声明（含可空列）")
+	require.NotNil(t, read.Rows[0]["turnover"], "第一天披露了成交额")
+	require.Nil(t, read.Rows[1]["turnover"], "第二天未披露 ⇒ nil（不是 0）")
+
+	// 没声明读面：明确拒绝，而不是「空数据」。
+	_, err = declared.ReadDeclared(context.Background(), noSpecDataType, from, to, asOf)
+	require.ErrorIs(t, err, serving.ErrDataTypeNotDeclared)
+
+	// PIT 锚点缺失不许拿墙钟顶替。
+	_, err = declared.ReadDeclared(context.Background(), probeDataType, from, to, time.Time{})
+	require.ErrorIs(t, err, store.ErrPITAsOfRequired)
+
+	// as_of 早于可见时刻 ⇒ 行全部被挡，且**计数**可见。
+	// 锚点不是本用例拍的：它由接入口径（VisibleAfterClose）+ 声明给出，读面只照着筛。
+	hidden, err := declared.ReadDeclared(context.Background(), probeDataType, from, to,
+		time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC))
+	require.NoError(t, err)
+	require.Empty(t, hidden.Rows, "as_of 早于可见时刻 ⇒ 一行都不可见")
+	require.Equal(t, 2, hidden.Dropped, "被 PIT 挡下的行必须计数，不许无声消失")
+
+	// 同一条链走到 HTTP 面：JSON 里未披露是 `null`，不是 0。
+	agg, err := serving.New(serving.Options{
+		Bars:     s.reader,
+		Universe: s.reader,
+		Calendar: s.reader,
+		Versions: s.reader,
+	})
+	require.NoError(t, err)
+	server := httptest.NewServer(httpapi.New(agg,
+		httpapi.WithDeclaredReads(declared),
+		httpapi.WithAuthorizer(httpapi.NewOpenAuthorizer()),
+	).Routes())
+	t.Cleanup(server.Close)
+
+	resp, err := http.Get(server.URL + "/declared/" + probeDataType +
+		"?start_date=2026-03-02T00:00:00Z&end_date=2026-03-06T00:00:00Z&as_of=2026-03-09T00:00:00Z")
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	var body struct {
+		DataType string           `json:"data_type"`
+		Columns  []string         `json:"columns"`
+		Rows     []map[string]any `json:"rows"`
+		Dropped  int              `json:"dropped_by_pit"`
+	}
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
+	require.Equal(t, probeDataType, body.DataType)
+	require.Len(t, body.Rows, 2)
+	require.Contains(t, body.Rows[0], "turnover")
+	require.Nil(t, body.Rows[1]["turnover"], "未披露在 wire 上是 null，不是 0")
+
+	// 未声明的 data_type ⇒ 404 + 明确错误码（不是 200 空数组）。
+	missing, err := http.Get(server.URL + "/declared/" + noSpecDataType +
+		"?start_date=2026-03-02T00:00:00Z&end_date=2026-03-06T00:00:00Z&as_of=2026-03-09T00:00:00Z")
+	require.NoError(t, err)
+	defer missing.Body.Close()
+	require.Equal(t, http.StatusNotFound, missing.StatusCode)
+}
+
 // 验收（DATA-WRITE-SPEC-REGISTRY）：新 data_type **在模块声明了 WriteSpec 之后
 // 必须能正常写入**。这是这次改造的验收标准——挂载面该做的（登记、声明、取数、
 // 过闸门）加上写面形状声明，全链没有一行核心映射表需要改。
@@ -384,10 +491,18 @@ func registerProbeModules(t *testing.T) {
 			WriteSpecs: []ingest.WriteSpec{{
 				DataType:    probeDataType,
 				Table:       "ohlcv_daily_qfq",
-				Columns:     []string{"symbol", "trade_date", "open", "high", "low", "close", "volume", "visible_at"},
+				Columns:     []string{"symbol", "trade_date", "open", "high", "low", "close", "volume", "turnover", "visible_at"},
 				PK:          []string{"symbol", "trade_date"},
-				Numeric:     []string{"open", "high", "low", "close", "volume"},
+				Numeric:     []string{"open", "high", "low", "close", "volume", "turnover"},
 				DateColumns: []string{"trade_date"},
+			}},
+			// 读面声明（DATA-READ-SPEC-REGISTRY）：只补「区间列 + 可见时间锚点」，
+			// 列集派生自上面的 WriteSpec。**没有这一条，这个 data_type 进得来读不出去**
+			// （`GET /declared/{data_type}` 404）——反证用例钉的正是这件事。
+			ReadSpecs: []ingest.ReadSpec{{
+				DataType:      probeDataType,
+				TimeColumn:    "trade_date",
+				VisibleColumn: "visible_at",
 			}},
 		})
 		if regErr == nil {
@@ -430,6 +545,9 @@ func (a *probeAdapter) Schema(dataType string) (ingest.DataSchema, error) {
 		{Name: "low", Type: "float", Required: true, Unit: "yuan"},
 		{Name: "close", Type: "float", Required: true, Unit: "yuan"},
 		{Name: "volume", Type: "float", Required: true, Unit: "share"},
+		// turnover 可选：读面用例要靠它证明「NULL 原样出」——未披露就是 null，
+		// 不是 0（`DATA-OHLCV-NULLABLE-FIELDS` 的同一把尺子）。
+		{Name: "turnover", Type: "float", Required: false, Unit: "yuan"},
 	}}, nil
 }
 
@@ -441,16 +559,21 @@ func (a *probeAdapter) Fetch(_ context.Context, req ingest.FetchRequest) (*inges
 	items := make([]ingest.DataItem, 0, 2)
 	for i := 0; i < 2; i++ {
 		base := 10.0 + float64(i)
+		data := map[string]interface{}{
+			"open":   base,
+			"high":   base + 1,
+			"low":    base - 1,
+			"close":  base + 0.5,
+			"volume": 1000.0 + float64(i),
+		}
+		if i == 0 {
+			data["turnover"] = base * 1000
+		}
+		// 第二天的 turnover 故意不给 ⇒ 写面落 NULL、读面读回 nil（不是 0）。
 		items = append(items, ingest.DataItem{
 			Symbol:    req.Symbols[0],
 			TradeTime: time.Date(2026, 3, 2+i, 0, 0, 0, 0, time.UTC),
-			Data: map[string]interface{}{
-				"open":   base,
-				"high":   base + 1,
-				"low":    base - 1,
-				"close":  base + 0.5,
-				"volume": 1000.0 + float64(i),
-			},
+			Data:      data,
 		})
 	}
 	return &ingest.FetchResponse{Source: a.Name(), Items: items, FetchedAt: time.Now().UTC()}, nil
