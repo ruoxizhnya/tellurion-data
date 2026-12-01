@@ -14,6 +14,34 @@ verified-by: 2026-12-01 ADR-0016 第二数据源「无缝挂载」验收（新�
 
 > 本节 = 本轮（2026-11-11）台账重整时登记 / 承接的挂起项。此前已收口单的正文与施工记录全部在归档文件里；2026-11-12 收口的单（`DATA-GRACEFUL-SHUTDOWN`、`DATA-INGEST-RAW`、`DATA-INDEX-CONSTITUENTS`、`DATA-FUNDAMENTALS-READ-PUBLIC`（作废，不计完成）、`DATA-PAGINATION-ALIGN`、`DATA-REFDATA-JOB-WRITE`）已移入归档的「2026-11-12 收口」节。
 > 2026-11-30：`DATA-INDEX-CONSTITUENTS-HISTORY` 已收口并归档（历史指数成分区间回填 + `GET /index/{code}/constituents?history=1`；兑现 `DATA-INDEX-CONSTITUENTS` 的「重开条件（下一单）」）。同日补上原登记缺口：`GET /datasets/resolve` 的指数/别名解析改为与 legacy 读面同一判据（`IndexConstituentCoverage` 有派生区间且 `as_of ∈ [history_from, today]`），`pit_eligible` 不再恒 false。
+> 2026-12-01：ADR-0016（第二数据源「无缝挂载」验收）收口，第二栏三条「该改」已按六字段立单——`DATA-WRITE-SPEC-REGISTRY`、`DATA-OHLCV-NULLABLE-FIELDS`、`DATA-SCHEMA-UNIT-GATE`（见下三条 ⬜）。验收本身不改代码，只把「哪些不用改核心、哪些仍写死」落成判据。
+
+### DATA-WRITE-SPEC-REGISTRY · 写面形状注册化：新 data_type 不再改 `store.writeSpecs` [P0] ⬜
+
+- **① 背景与依据**：ADR-0016 第二栏第 1 条。`internal/store/write.go:151` 的 `writeSpecs` 把 `data_type → 表 / 列 / PK / 数值列` 写死在核心，新数据类型只能改核心（报 `ErrUnmappedDataType`）。判据已就位：`internal/sources/altfeed/pipeline_pg_test.go` 的 `TestAcceptance_NewDataTypeIsStillHardcodedInTheWriteFace`。
+- **② 落点**：`internal/ingest`（模块声明面新增 `WriteSpec{Table, Columns, PK, Numeric, DateColumns}`）；`internal/store`（`specFor` 改为查注册表并对声明做校验）；`internal/assembly`（装配期把模块声明的写面形状注入 store）；`internal/schema`（保持 DDL 唯一 owner，提供「这张表是否已登记且属 A 集」的查询）。
+- **③ 判据**：① 既有 12 个 connector 的行为逐字节不变（原有 store 套件全绿）；② 一个新 data_type 经「模块声明 + 配置」即可落库，`write.go` 一行不改；③ 声明与 DDL 不一致（列不存在 / 缺 NOT NULL 列 / 表不在 A 集）在**启动期**失败，而不是写入时；④ `ErrUnmappedDataType` 只在「没有任何模块声明该 data_type」时出现。
+- **④ 裁决/口径**：写面**形状**可注册，**建表权不可下放**——表仍由 `internal/schema` 建，模块只能声明「我要写哪张已登记的表、哪些列」。
+- **⑤ 证据**：施工后补（真库腿：临时 schema + 一个假 data_type 落库；反证：删掉声明仍须 `ErrUnmappedDataType`）。
+- **⑥ 边界与残留 / 不做的后果**：后果是「接一个新数据类型」永远要先改本仓核心，ADR-0013 / 0016 的「无缝」只对既有 data_type 成立；且每加一个类型就往 `write.go` 手抄一份列清单，列名漂移只能靠人看，跑偏了要等写库报错才发现。
+
+### DATA-OHLCV-NULLABLE-FIELDS · 契约 `OHLCV.Turnover` / `TradeDays` 改可缺失（写面 NULL 读面读不出） [P0] ⬜
+
+- **① 背景与依据**：ADR-0016 第二栏第 2 条。`market.ohlcv_daily_qfq` 的 `turnover` / `trade_days` 允许 NULL，写面缺列即写 NULL，但契约 `market.OHLCV` 里它们是值类型，`store.ReadBars` 扫到 NULL 直接报错。判据：`TestAcceptance_UndisclosedTurnoverLandsAsNullAndTheReadFaceRejectsIt`。
+- **② 落点**：`tellurion-contracts`（`market.OHLCV.Turnover *float64`、`TradeDays *int`，发版后本仓升 pin）；`internal/store/bars.go`（NULL → `nil`）；`internal/serving`（聚合与快照按 `nil` 传播）；G3 兼容读面 JSON（缺键 = 未知）。
+- **③ 判据**：① 真库往返：写 `nil` ⇒ 读回 `nil`，写 `0` ⇒ 读回 `0`（未披露与 0 可分）；② 不披露成交额的源，其数据能被 `ReadBars` 正常读出、缺失列是 `nil`；③ `GET /ohlcv/{symbol}` 对缺失列输出 `null` / 缺键，不是 0。
+- **④ 裁决/口径**：**禁止** `COALESCE(turnover, 0)`——那正是 ADR-0015 杀掉的「边界上把缺失改写成 0」；缺失语义必须一路带到读面。
+- **⑤ 证据**：施工后补（真库往返用例 + 破坏验证：读面改回值类型应红）。
+- **⑥ 边界与残留 / 不做的后果**：后果是任何不披露成交额 / 交易天数的源，数据能进库但读面报错；现场看到的像「读面坏了」，实际是契约表达不了「未披露」，排查方向会被带偏到存储层。
+
+### DATA-SCHEMA-UNIT-GATE · 注册门校验 `SchemaField.Unit`：单位写错要在启动期红 [P1] ⬜
+
+- **① 背景与依据**：ADR-0016 第二栏第 3 条。`SchemaField.Unit` 只是信息字段，核心不校验；DATA-04 的根因（契约写 `share`、实存「手」，差 100 倍且无人报错）就是这条缺口的产物。
+- **② 落点**：`internal/ingest` 的注册门（`RegisterModule` / `Mount`）新增单位白名单校验：必填数值列必须声明单位，且 `volume → share`、价格类 → `yuan`、比率类 → `percent`。
+- **③ 判据**：① 既有 12 个 connector 的声明全部通过（不改它们的行为）；② 构造一个 `volume` 声明为 `yuan` 的模块 ⇒ **启动期**失败并点名列名；③ 必填数值列 `Unit` 留空 ⇒ 启动期失败（不是警告）。
+- **④ 裁决/口径**：只校验「声明与规范口径一致」，不做「从数据反推单位」——后者属质量门，另立单。
+- **⑤ 证据**：施工后补（两条构造用例 + 破坏验证）。
+- **⑥ 边界与残留 / 不做的后果**：后果是单位写错要等数据进库、被人拿去做加权 / 成交额计算时才发现，而不是启动期一句错误挡住；这期间产生的数据是「形状对、量级错」，混进快照后无法靠读面分辨。
 
 ### DATA-CONTRACTS-PIN-V017 · 升 contracts pin 到 v0.17.0：`MarketCap` / `OutDate` 可缺失语义改通 [P0] ✅ 2026-12-01
 
