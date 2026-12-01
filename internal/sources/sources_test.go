@@ -30,4 +30,31 @@ func TestRegister_MakesExternalModulesMountable(t *testing.T) {
 	adapter, ok := got.(ingest.DataSourceAdapter)
 	require.True(t, ok)
 	assert.True(t, adapter.Enabled())
+
+	// ADR-0016：`altfeed` 走的是**同一条**登记路径——清单里一行，配置里一个名字。
+	// 这条断言就是「接新源只加一行登记」这句话的判据：删掉 `sources.go` 里那行，它会红。
+	cfg, err = ingest.ParseMountConfig([]string{
+		"DATA_SOURCES=altfeed",
+		"DATA_SOURCE_ALTFEED_ENABLED=true",
+	})
+	require.NoError(t, err)
+	reg, err = ingest.Mount(ingest.Transports{}, cfg)
+	require.NoError(t, err)
+
+	got, err = reg.Get("altfeed")
+	require.NoError(t, err, "altfeed 没登记时这里会红——它就是那一行登记的作用")
+	adapter, ok = got.(ingest.DataSourceAdapter)
+	require.True(t, ok)
+	assert.True(t, adapter.Enabled())
+
+	// 登记 ≠ 启用：只配 DATA_SOURCES 不配开关，装得上但不出网。
+	cfg, err = ingest.ParseMountConfig([]string{"DATA_SOURCES=altfeed"})
+	require.NoError(t, err)
+	reg, err = ingest.Mount(ingest.Transports{}, cfg)
+	require.NoError(t, err)
+	got, err = reg.Get("altfeed")
+	require.NoError(t, err)
+	adapter, ok = got.(ingest.DataSourceAdapter)
+	require.True(t, ok)
+	assert.False(t, adapter.Enabled(), "altfeed 默认必须关闸")
 }

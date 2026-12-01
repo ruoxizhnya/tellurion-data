@@ -9,12 +9,19 @@
 // 认这个函数，加模块时改的是「模块清单」这一个文件，而不是进程装配逻辑。
 package sources
 
-import "tellurion-data/internal/sources/mockfeed"
+import (
+	"tellurion-data/internal/sources/altfeed"
+	"tellurion-data/internal/sources/mockfeed"
+)
 
 // Register 登记本进程可挂载的全部外部数据源模块。
 //
 // 登记 ≠ 启用：模块是否出网由它自己的配置决定，是否在链里排在前面由
 // `DATA_SOURCES` 决定。登记失败（重名 / 模块本身坏）必须让启动失败。
 func Register() error {
-	return mockfeed.Register()
+	if err := mockfeed.Register(); err != nil {
+		return err
+	}
+	// altfeed 是「形状不同」的第二个合成源（ADR-0016 验收夹具），默认关闸。
+	return altfeed.Register()
 }
