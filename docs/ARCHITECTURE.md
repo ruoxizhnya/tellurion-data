@@ -130,8 +130,31 @@ contracts（协议类型） + kit（logging/http/db）
 
 ## 9. v2.0 目标增量（目标，非现状）
 
-> 本节只记**本仓在 v2.0 中会多做什么**，是目标而非现状；现行行为以上文与三份契约为准。v2.0 的唯一目标真相在 `tellurion-docs:docs/design/v2-0-target-architecture.md`，本仓不复制其正文；施工只认 `tellurion:docs/TASKS.md` 的工单，所需 ADR 未 `Accepted` 前不得当成已批准，未触发不建设。（2026-11-30 增补）
+> 本节只记**本仓在 v2.0 中会多做什么**，是目标而非现状；现行行为以上文与三份契约为准。v2.0 的唯一目标真相在 `tellurion-docs:docs/design/v2-0-target-architecture.md`，本仓不复制其正文；施工只认 `tellurion:docs/TASKS.md` 的工单，所需 ADR 未 `Accepted` 前不得当成已批准，未触发不建设。（2026-11-30 首增；2026-12-01 下推补齐「位置 / 契约边界 / 依赖方向 / 验收指向」四要素）
 
+- **位置（v2 目标）**：数据面——PIT 语义、快照身份、只读研究导出与宽表都在本仓，是 P1a②（同一冻结输入重放逐位一致）的硬前置。v2.0 里本仓承担 12 组 `V-`、35 个 `I-` 点；控制面消费本仓的快照身份，执行面（core）只在消费点取值，两边都不得绕开 `visible_at`。
 - **本仓增量**：**只读研究快照导出已落地（2026-11-30）**——`GET /datasets/{hash}/export`，复用现有 PIT 与快照身份（边界见已生效的 `ADR-042`；语义见 `dataflow.md` §2）；**快照身份只读面已落地（2026-12-01）**——`GET /datasets/{hash}/identity` 按 hash 查**当时登记**的 `data_version` 与采样口径（ADR-043 D3/T2：登记即事实、不现算当前库；落盘形态 = `DATA_DATASET_IDENTITY_DIR` 下的追加式 JSONL 轻量索引，不建表）；按 S3 增加低成本日频宽度（未开工）。
+- **对外契约边界**：对外形状只有 §5.1 策略表里那 31 条路由（`api-schema.md`）与 `data.*` schema（`db-schema.md`）；v2 目标**不新增写面**——导出与身份面都是只读，写入仍只走 ingest / sync 作业。快照身份是「登记即事实」，不在读取时现算当前库（ADR-043 D3/T2）。
+- **依赖方向**：上游 `contracts` + `kit`；下游被 core / analytics / strategy / agent 经 HTTP 调用。本仓**只供数、不反向调用**（§5 图例，2026-10-21 M24 订正）。v2 不改变这个方向。
+- **验收判据指向**：12 组 `V-` / 35 个 `I-` 点 / 22 条 `E-`，逐条见 §9.1。他仓落点的不在本列（例：`E-V16-1` 的库级不变式测试在 core `internal/schema`，本仓只做受保护约束回填的执行面）。
 - **门禁关联**：P1c（策略集宽度 / 免幸存者偏差）；P1a② 的硬前置 `DATA-V2-DATA-VERSION-SEMANTICS`（✅ 2026-11-30 落地：`data_version` 内容派生、可复算、稳定，ODR-075 D2）；只读研究快照需求触发 P2 粗筛侧车。
 - **不变边界**：不计算因子、不写生产缓存（`factor_cache` 写者不恢复）、不存回测结果、不做逐 bar / 逐笔取数。
+
+### 9.1 本仓承担的 `V-` 与验收判据指向（指针，2026-12-01 下推）
+
+> 只列 **ID 与落点**，不复述判据正文：判据原文 / 失败条件 / 命令以 `tellurion-docs:docs/design/v2-0-implementation-design.md` §3 为准，落地状态以 `tellurion-docs:docs/design/v2-0-landing-rate.md` 为准。`E-` 取自该点 `验收` 列与 §3 矩阵 `绑定 I-` 列的并集。
+
+| V | 本仓 `I-` 点 | 验收 `E-` |
+|---|---|---|
+| V-04 | I-V04.P1 ~ P6 | E-V04-1、E-V04-2、E-V04-3、E-V04-4 |
+| V-05 | I-V05.P1、P2、P4、P5、P6 | E-V05-1、E-V05-3 |
+| V-07 | I-V07.P1 | E-V07-1 |
+| V-11 | I-V11.P1 | E-V11-1 |
+| V-13 | I-V13.P4 | E-V13-3 |
+| V-16 | I-V16.P1 ~ P5、P7 | E-V16-1、E-V16-2、E-V16-3、E-V16-4 |
+| V-21 | I-V21.P1 ~ P6 | E-V21-1、E-V21-2、E-V21-3 |
+| V-23 | I-V23.P1、P3 | E-V23-3 |
+| V-30 | I-V30.P1、P2、P3 | E-V30-2、E-V30-3 |
+| V-31 | I-V31.P1 | E-V31-1 |
+| V-32 | I-V32.P1 | E-V32-2 |
+| V-44 | I-V44.P1、P2 | E-V44-1 |
