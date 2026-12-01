@@ -50,7 +50,7 @@ func TestFetchIndexConstituents_KeepsLatestSnapshotOnly(t *testing.T) {
 		{"000300.SH", "000001.SZ", "20260930", 1.0},
 		{"000300.SH", "600519.SH", "20261031", 3.2},
 		{"000300.SH", "000001.SZ", "20261031", 1.1},
-		{"", "600000.SH", "20261031", 0.5}, // index_code 缺列 → 回落入参
+		{"", "600000.SH", "20261031", 0.5}, // index_code 回显为空不影响归属（写面按入参落库）
 	}
 	c, got := indexWeightServer(t, fields, items)
 
@@ -72,26 +72,81 @@ func TestFetchIndexConstituents_KeepsLatestSnapshotOnly(t *testing.T) {
 		t.Fatalf("window params = %v..%v", params["start_date"], params["end_date"])
 	}
 
-	if len(rows) != 3 {
-		t.Fatalf("rows = %d (%+v), want 3 rows of the 20261031 snapshot", len(rows), rows)
+	if len(rows.Rows) != 3 {
+		t.Fatalf("rows = %d (%+v), want 3 rows of the 20261031 snapshot", len(rows.Rows), rows)
 	}
 	snapshot := time.Date(2026, 10, 31, 0, 0, 0, 0, time.UTC)
-	bySymbol := map[string]float64{}
-	for _, row := range rows {
-		if !row.InDate.Equal(snapshot) {
-			t.Fatalf("%s in_date = %s, want snapshot date %s", row.Symbol, row.InDate, snapshot)
-		}
-		if row.OutDate != nil {
-			t.Fatalf("%s out_date = %s, want nil (current constituents)", row.Symbol, row.OutDate.Format("2006-01-02"))
-		}
-		if row.IndexCode != "000300.SH" {
-			t.Fatalf("%s index_code = %q, want fallback 000300.SH", row.Symbol, row.IndexCode)
-		}
+	if !rows.TradeDate.Equal(snapshot) {
+		t.Fatalf("trade_date = %s, want snapshot date %s", rows.TradeDate, snapshot)
+	}
+	bySymbol := map[string]*float64{}
+	for _, row := range rows.Rows {
 		bySymbol[row.Symbol] = row.Weight
 	}
-	if bySymbol["600519.SH"] != 3.2 || bySymbol["000001.SZ"] != 1.1 || bySymbol["600000.SH"] != 0.5 {
+	if bySymbol["600519.SH"] == nil || *bySymbol["600519.SH"] != 3.2 ||
+		bySymbol["000001.SZ"] == nil || *bySymbol["000001.SZ"] != 1.1 ||
+		bySymbol["600000.SH"] == nil || *bySymbol["600000.SH"] != 0.5 {
 		t.Fatalf("weights = %v", bySymbol)
 	}
+}
+
+// 权重缺失（缺列 / 空单元格）⇒ nil，**不是 0**：源端允许不给权重（ADR-0015），
+// 传输层不许把它折成 0（那会让「没给」与「给了 0」在下游不可分）。
+func TestFetchIndexConstituents_KeepsMissingWeightAsNil(t *testing.T) {
+	start := time.Date(2026, 7, 15, 0, 0, 0, 0, time.UTC)
+	end := time.Date(2026, 11, 12, 0, 0, 0, 0, time.UTC)
+
+	t.Run("缺 weight 列", func(t *testing.T) {
+		c, _ := indexWeightServer(t,
+			[]string{"index_code", "con_code", "trade_date"},
+			[][]any{{"000300.SH", "600519.SH", "20261031"}})
+
+		snap, err := c.FetchIndexConstituents(context.Background(), "000300.SH", start, end)
+		if err != nil {
+			t.Fatalf("FetchIndexConstituents: %v", err)
+		}
+		if len(snap.Rows) != 1 || snap.Rows[0].Weight != nil {
+			t.Fatalf("rows = %+v, want one row with nil weight（缺列 ≠ 0）", snap.Rows)
+		}
+	})
+
+	t.Run("weight 单元格为空", func(t *testing.T) {
+		c, _ := indexWeightServer(t,
+			[]string{"index_code", "con_code", "trade_date", "weight"},
+			[][]any{
+				{"000300.SH", "600519.SH", "20261031", ""},
+				{"000300.SH", "000001.SZ", "20261031", 1.1},
+			})
+
+		snap, err := c.FetchIndexConstituents(context.Background(), "000300.SH", start, end)
+		if err != nil {
+			t.Fatalf("FetchIndexConstituents: %v", err)
+		}
+		bySymbol := map[string]*float64{}
+		for _, row := range snap.Rows {
+			bySymbol[row.Symbol] = row.Weight
+		}
+		if bySymbol["600519.SH"] != nil {
+			t.Fatalf("空权重 = %v, want nil（空 ≠ 0）", *bySymbol["600519.SH"])
+		}
+		if bySymbol["000001.SZ"] == nil || *bySymbol["000001.SZ"] != 1.1 {
+			t.Fatalf("有值权重 = %v, want 1.1", bySymbol["000001.SZ"])
+		}
+	})
+
+	t.Run("源端明确给出 0 原样保留", func(t *testing.T) {
+		c, _ := indexWeightServer(t,
+			[]string{"index_code", "con_code", "trade_date", "weight"},
+			[][]any{{"000300.SH", "600519.SH", "20261031", 0}})
+
+		snap, err := c.FetchIndexConstituents(context.Background(), "000300.SH", start, end)
+		if err != nil {
+			t.Fatalf("FetchIndexConstituents: %v", err)
+		}
+		if len(snap.Rows) != 1 || snap.Rows[0].Weight == nil || *snap.Rows[0].Weight != 0 {
+			t.Fatalf("rows = %+v, want explicit 0（由写面拒收，传输层不替它折 nil）", snap.Rows)
+		}
+	})
 }
 
 // TestFetchIndexConstituents_EmptyResponseFailsClosed：空集不是合法的 0 行。

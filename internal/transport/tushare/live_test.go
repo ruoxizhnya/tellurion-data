@@ -120,7 +120,7 @@ func TestLiveReferenceShapes(t *testing.T) {
 // （需要 TUSHARE_TOKEN 且该账号有 `index_weight` 权限）。
 //
 // 断言的是**真实响应能被归一成「一期当前成分」**：窗口内只保留最大
-// trade_date、每行 in_date 等于该期、out_date 为零值（当前成分）。
+// trade_date（`TradeDate`），每行带 symbol 与**已披露**的正权重（ADR-0015 的真源证据）。
 // 若账号无该接口权限，Tushare 返回空集，本腿会红——这正是我们要的
 // fail-closed：没有数据就说没有，不许静默成功。
 func TestLiveIndexConstituents(t *testing.T) {
@@ -138,28 +138,30 @@ func TestLiveIndexConstituents(t *testing.T) {
 
 	end := time.Now().UTC()
 	start := end.AddDate(0, 0, -120)
-	rows, err := c.FetchIndexConstituents(ctx, "000300.SH", start, end)
+	snapshot, err := c.FetchIndexConstituents(ctx, "000300.SH", start, end)
 	if err != nil {
 		t.Fatalf("FetchIndexConstituents(000300.SH): %v", err)
 	}
-	if len(rows) < 250 {
-		t.Fatalf("CSI300 constituents = %d, want >= 250", len(rows))
+	if len(snapshot.Rows) < 250 {
+		t.Fatalf("CSI300 constituents = %d, want >= 250", len(snapshot.Rows))
+	}
+	if snapshot.TradeDate.IsZero() {
+		t.Fatalf("snapshot trade_date is zero")
 	}
 
-	snapshot := rows[0].InDate
+	// 真源证据（ADR-0015）：沪深 300 的每一行都带正权重——源端**不**用 0 占位，
+	// 所以「0 = 缺失」的静默容忍在上游没有事实依据，容忍只保留在传输层的
+	// 「缺列/空格子 ⇒ nil」这一处，写面遇到显式 0 直接拒收。
 	seen := map[string]bool{}
-	for _, row := range rows {
-		if row.IndexCode != "000300.SH" {
-			t.Fatalf("index_code = %q, want 000300.SH", row.IndexCode)
+	for _, row := range snapshot.Rows {
+		if row.Symbol == "" {
+			t.Fatalf("row missing symbol: %+v", row)
 		}
-		if row.Symbol == "" || row.Weight <= 0 {
-			t.Fatalf("row missing symbol/weight: %+v", row)
+		if row.Weight == nil {
+			t.Fatalf("%s 权重为 nil，真源对本指数应给出权重", row.Symbol)
 		}
-		if !row.InDate.Equal(snapshot) {
-			t.Fatalf("mixed snapshot dates: %s vs %s", row.InDate, snapshot)
-		}
-		if row.OutDate != nil {
-			t.Fatalf("out_date = %s, want nil (current constituents)", row.OutDate.Format("2006-01-02"))
+		if *row.Weight <= 0 {
+			t.Fatalf("%s 权重 = %v，真源不应给出非正权重", row.Symbol, *row.Weight)
 		}
 		if seen[row.Symbol] {
 			t.Fatalf("duplicate symbol in one snapshot: %s", row.Symbol)

@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"github.com/ruoxizhnya/tellurion-contracts/domain/market"
+
+	"tellurion-data/internal/ingest"
 )
 
 // ErrMixedTradingExchanges 表示一批交易日历混入了多个交易所。
@@ -27,6 +29,12 @@ import (
 // 「最近一次写入来源」的 provenance，不是 key。一批里混多个交易所说明调用方
 // 在按交易所分片写，后到者会覆盖前者——这是本表语义不允许的用法，拒写。
 var ErrMixedTradingExchanges = errors.New("store: trading calendar batch mixes exchanges")
+
+// ErrZeroIndexWeight 表示调用方把「源端没披露权重」表达成了 0（ADR-0015）。
+//
+// 写面拒绝替调用方做这个决定：0 → NULL 的静默折叠会抹掉「源端给了 0」这个事实。
+// 未知请传 `nil`；若确有 0 权重的合法观测，先重开 ADR-0015 三处一起改。
+var ErrZeroIndexWeight = errors.New("store: explicit zero index weight is not an observation")
 
 // TradingDay 是 `market.trading_calendar` 的行（store 侧镜像）。
 //
@@ -195,7 +203,13 @@ func (w *ReferenceWriter) UpsertTradingDays(ctx context.Context, days []TradingD
 // `in_date` 拒写；`out_date` 非 nil 时必须晚于 `in_date`（半开区间，同日进出
 // 没有意义）。`OutDate == nil` = 仍在指数内（contracts v0.17.0，AD-11），写 SQL
 // NULL，不再用零时刻冒充——零时刻落库会被读面读成「已于公元 1 年调出」。
-func (w *ReferenceWriter) ReplaceIndexConstituentHistory(ctx context.Context, indexCode string, rows []market.IndexConstituent) (int, error) {
+//
+// **权重三态（ADR-0015）**：`Weight == nil` = 源端本期未披露 ⇒ 写 SQL NULL；
+// `Weight == &0` = 源端明确给出 0 ⇒ **拒收**（`ErrZeroIndexWeight`）。这里刻意
+// 不做 `0 → NULL` 的静默折叠：折叠会把「源端给了 0」这个事实抹掉，而这正是
+// 本轮在杀的形状。0 权重若真有合法观测语义，须先重开 ADR-0015（契约类型 +
+// 读面 + 本写面三处一起改），不能靠写面替它做决定。
+func (w *ReferenceWriter) ReplaceIndexConstituentHistory(ctx context.Context, indexCode string, rows []ingest.ConstituentInterval) (int, error) {
 	indexCode = strings.TrimSpace(indexCode)
 	if indexCode == "" {
 		return 0, fmt.Errorf("store: index constituent history requires index_code")
@@ -213,6 +227,9 @@ func (w *ReferenceWriter) ReplaceIndexConstituentHistory(ctx context.Context, in
 		if row.OutDate != nil && !row.OutDate.After(row.InDate) {
 			return 0, fmt.Errorf("store: index constituent history row %d out_date %s must be after in_date %s",
 				i, row.OutDate.Format("2006-01-02"), row.InDate.Format("2006-01-02"))
+		}
+		if err := checkIndexWeight(row.Symbol, row.Weight); err != nil {
+			return 0, fmt.Errorf("store: index constituent history row %d: %w", i, err)
 		}
 	}
 
@@ -241,7 +258,7 @@ func (w *ReferenceWriter) ReplaceIndexConstituentHistory(ctx context.Context, in
 			row.Symbol,
 			utcDate(row.InDate),
 			nullIfNilTime(row.OutDate),
-			nullIfZeroFloat(row.Weight),
+			nullIfNilFloat(row.Weight),
 		); err != nil {
 			return 0, fmt.Errorf("store: insert index constituent history %s/%s: %w", row.IndexCode, row.Symbol, err)
 		}
@@ -265,7 +282,10 @@ func (w *ReferenceWriter) ReplaceIndexConstituentHistory(ctx context.Context, in
 // 幂等：同一期快照重放时没有可关闭/可插入的行，权重写成同值；不产生新行。
 // 空 `index_code` / 零 `snapshot` / 空 `symbol` 拒写——快照日是区间的边界，
 // 静默当「今天」会让历史区间整体偏移。
-func (w *ReferenceWriter) AdvanceIndexConstituents(ctx context.Context, indexCode string, snapshot time.Time, rows []market.IndexConstituent) (int, error) {
+//
+// 权重三态同 `ReplaceIndexConstituentHistory`（ADR-0015）：`nil` = 本期未披露
+// ⇒ `COALESCE($3, weight)` 保留旧值；`&0` 拒收，不做静默折叠。
+func (w *ReferenceWriter) AdvanceIndexConstituents(ctx context.Context, indexCode string, snapshot time.Time, rows []ingest.IndexWeightRow) (int, error) {
 	indexCode = strings.TrimSpace(indexCode)
 	if indexCode == "" {
 		return 0, fmt.Errorf("store: advance index constituents requires index_code")
@@ -280,6 +300,9 @@ func (w *ReferenceWriter) AdvanceIndexConstituents(ctx context.Context, indexCod
 	for i, row := range rows {
 		if strings.TrimSpace(row.Symbol) == "" {
 			return 0, fmt.Errorf("store: advance index constituents row %d has empty symbol", i)
+		}
+		if err := checkIndexWeight(row.Symbol, row.Weight); err != nil {
+			return 0, fmt.Errorf("store: advance index constituents row %d: %w", i, err)
 		}
 		symbols = append(symbols, row.Symbol)
 	}
@@ -313,7 +336,7 @@ func (w *ReferenceWriter) AdvanceIndexConstituents(ctx context.Context, indexCod
 		WHERE index_code = $1::text AND symbol = $2::text AND out_date IS NULL`, table)
 	for _, row := range rows {
 		tag, err := tx.Exec(ctx, insertSQL,
-			indexCode, row.Symbol, utcDate(snapshot), nullIfZeroFloat(row.Weight))
+			indexCode, row.Symbol, utcDate(snapshot), nullIfNilFloat(row.Weight))
 		if err != nil {
 			return 0, fmt.Errorf("store: insert new index constituent %s/%s: %w", indexCode, row.Symbol, err)
 		}
@@ -322,7 +345,7 @@ func (w *ReferenceWriter) AdvanceIndexConstituents(ctx context.Context, indexCod
 		if inserted > 0 {
 			continue
 		}
-		tag, err = tx.Exec(ctx, updateSQL, indexCode, row.Symbol, nullIfZeroFloat(row.Weight))
+		tag, err = tx.Exec(ctx, updateSQL, indexCode, row.Symbol, nullIfNilFloat(row.Weight))
 		if err != nil {
 			return 0, fmt.Errorf("store: update index constituent weight %s/%s: %w", indexCode, row.Symbol, err)
 		}
@@ -524,16 +547,17 @@ func nullIfEmpty(s string) any {
 	return s
 }
 
-// nullIfZeroFloat 把 0 折成 NULL（只用于「0 = 未知」的可空数值列，如成分权重）。
+// checkIndexWeight 是成分权重的三态校验（ADR-0015）。
 //
-// **不得**用于指标类字段（市值、价格）：指标里的 0 是合法观测值，折成 NULL 会
-// 抹掉一个真实观测；反过来把 nil 折成 0 更糟（AD-7）。指标类列用
-// `nullIfNilFloat`。
-func nullIfZeroFloat(f float64) any {
-	if f == 0 {
-		return nil
+// `nil` = 源端本期未披露（合法，写 SQL NULL）；`&0` = 源端明确给出 0 —— 本仓
+// **没有**「0 权重」这种观测语义（0 权重若合法，读面就必须能把它与未知分开，
+// 那要先改契约类型），所以拒收并报明原因，而不是在这里静默折成 NULL。
+func checkIndexWeight(symbol string, weight *float64) error {
+	if weight != nil && *weight == 0 {
+		return fmt.Errorf("%w: %s 权重为 0；源端未披露请传 nil，不要用 0（ADR-0015）",
+			ErrZeroIndexWeight, strings.TrimSpace(symbol))
 	}
-	return f
+	return nil
 }
 
 // nullIfNilFloat 把 nil 折成 NULL、显式值（含 0）原样写入。

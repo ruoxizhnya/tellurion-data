@@ -84,12 +84,12 @@ func TestFetchIndexWeightSnapshots_GroupsMonthlySnapshots(t *testing.T) {
 	if len(snaps[0].Rows) != 2 {
 		t.Fatalf("january rows = %d, want 2 after dedupe: %+v", len(snaps[0].Rows), snaps[0].Rows)
 	}
-	if snaps[0].Rows[0].Symbol != "600519.SH" || snaps[0].Rows[0].Weight != 3.15 {
+	if snaps[0].Rows[0].Symbol != "600519.SH" || snaps[0].Rows[0].Weight == nil || *snaps[0].Rows[0].Weight != 3.15 {
 		t.Fatalf("dedupe must keep the last row: %+v", snaps[0].Rows[0])
 	}
 	for _, row := range snaps[0].Rows {
-		if row.InDate.Format("20060102") != "20210129" {
-			t.Fatalf("%s in_date = %s", row.Symbol, row.InDate)
+		if row.Symbol == "" {
+			t.Fatalf("row symbol is empty: %+v", row)
 		}
 	}
 }
@@ -139,11 +139,12 @@ func TestFetchIndexWeightSnapshots_RowCapFailsClosed(t *testing.T) {
 	}
 }
 
-// 脏行（坏日期 / 空代码）跳过且不污染快照；index_code 缺列时回落到入参。
-func TestFetchIndexWeightSnapshots_SkipsMalformedRowsAndFallsBackIndexCode(t *testing.T) {
+// 脏行（坏日期 / 空代码）跳过且不污染快照；源端回显的 index_code 不参与归属
+// （写面按入参指数落库，回显为空也不该让整行失效）。
+func TestFetchIndexWeightSnapshots_SkipsMalformedRows(t *testing.T) {
 	c, _ := snapshotServer(t, map[string][][]any{
 		"202101": {
-			{"", "600519.SH", "20210129", 3.1},   // index_code 空 ⇒ 回落
+			{"", "600519.SH", "20210129", 3.1},   // index_code 回显空 ⇒ 行仍有效
 			{"000300.SH", "", "20210129", 1.0},   // con_code 空 ⇒ 跳过
 			{"000300.SH", "000001.SZ", "bad", 1}, // 日期坏 ⇒ 跳过
 			{"000300.SH", "600000.SH", "20210129", 2.0},
@@ -159,10 +160,8 @@ func TestFetchIndexWeightSnapshots_SkipsMalformedRowsAndFallsBackIndexCode(t *te
 	if len(snaps) != 1 || len(snaps[0].Rows) != 2 {
 		t.Fatalf("snapshots = %+v, want 1 snapshot with 2 valid rows", snaps)
 	}
-	for _, row := range snaps[0].Rows {
-		if row.IndexCode != "000300.SH" {
-			t.Fatalf("%s index_code = %q, want fallback", row.Symbol, row.IndexCode)
-		}
+	if snaps[0].Rows[0].Symbol != "600519.SH" || snaps[0].Rows[1].Symbol != "600000.SH" {
+		t.Fatalf("valid symbols = %+v, want 600519.SH then 600000.SH", snaps[0].Rows)
 	}
 }
 

@@ -17,8 +17,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ruoxizhnya/tellurion-contracts/domain/market"
-
 	"tellurion-data/internal/ingest"
 )
 
@@ -34,22 +32,27 @@ const indexWeightRowCap = 7000
 // 零值日期 = 不传该参数（由调用方决定窗口；本层不替它编默认窗口）。
 // 空响应是**数据质量失败**而不是合法的 0 行：指数代码写错、无该接口权限时
 // Tushare 都返回空集，静默写 0 行会让作业显示成功而票池永远为空。
-func (c *Client) FetchIndexConstituents(ctx context.Context, indexCode string, start, end time.Time) ([]market.IndexConstituent, error) {
+//
+// 权重按「可缺失」归一（ADR-0015）：源端没给（缺列 / 空单元格 / 无法解析）
+// ⇒ `Weight == nil`（本仓不替源端编 0）；源端给出数值 0 ⇒ `&0`，由写面拒收
+// 并报明原因——0 权重在本仓没有合法观测语义，静默折成 NULL 会把「源端给了 0」
+// 这个事实抹掉（那是本轮一直在杀的「边界静默改写」）。
+func (c *Client) FetchIndexConstituents(ctx context.Context, indexCode string, start, end time.Time) (ingest.IndexWeightSnapshot, error) {
 	resp, err := c.fetchIndexWeightWindow(ctx, indexCode, start, end)
 	if err != nil {
-		return nil, err
+		return ingest.IndexWeightSnapshot{}, err
 	}
 	if len(resp.Data.Items) == 0 {
-		return nil, dataQuality("index_weight 对 %q 在 %s..%s 返回 0 行（代码错误或无该接口权限）",
+		return ingest.IndexWeightSnapshot{}, dataQuality("index_weight 对 %q 在 %s..%s 返回 0 行（代码错误或无该接口权限）",
 			indexCode, formatDay(start), formatDay(end))
 	}
 
-	out, skipped := normalizeIndexWeightRows(resp, indexCode)
-	if len(out) == 0 {
-		return nil, dataQuality("index_weight 返回 %d 行但一行都没能归一（跳过 %d 行）",
+	rows, skipped := normalizeIndexWeightRows(resp)
+	if len(rows) == 0 {
+		return ingest.IndexWeightSnapshot{}, dataQuality("index_weight 返回 %d 行但一行都没能归一（跳过 %d 行）",
 			len(resp.Data.Items), skipped)
 	}
-	return keepLatestSnapshot(out), nil
+	return latestSnapshot(rows), nil
 }
 
 // FetchIndexWeightSnapshots 取指数在 [start, end] 内**全部**月末快照，按快照日升序。
@@ -86,7 +89,7 @@ func (c *Client) FetchIndexWeightSnapshots(ctx context.Context, indexCode string
 				indexCode, formatDay(w.start), formatDay(w.end), len(resp.Data.Items))
 		}
 
-		rows, _ := normalizeIndexWeightRows(resp, indexCode)
+		rows, _ := normalizeIndexWeightRows(resp)
 		if len(rows) == 0 {
 			if w.fullMonth() && w.end.Before(today) {
 				return nil, dataQuality("index_weight 对 %q 在 %s..%s 返回 0 行（该自然月应有月末快照）",
@@ -103,7 +106,7 @@ func (c *Client) FetchIndexWeightSnapshots(ctx context.Context, indexCode string
 				byDate[key] = snap
 				order = append(order, key)
 			}
-			snap.Rows = append(snap.Rows, row)
+			snap.Rows = append(snap.Rows, ingest.IndexWeightRow{Symbol: row.Symbol, Weight: row.Weight})
 		}
 	}
 
@@ -115,7 +118,7 @@ func (c *Client) FetchIndexWeightSnapshots(ctx context.Context, indexCode string
 
 	out := make([]ingest.IndexWeightSnapshot, 0, len(order))
 	for _, key := range order {
-		out = append(out, *dedupeSnapshot(byDate[key]))
+		out = append(out, dedupeSnapshot(*byDate[key]))
 	}
 	return out, nil
 }
@@ -134,7 +137,8 @@ func (c *Client) fetchIndexWeightWindow(ctx context.Context, indexCode string, s
 		return nil, err
 	}
 	// 契约：`con_code` / `trade_date` 是语义必需列；`index_code` / `weight`
-	// 缺列时分别回落到入参与 0（权重为空是源端允许的）。
+	// 缺列时分别回落到入参与 **nil**（权重为空是源端允许的，见 ADR-0015：
+	// 「没给权重」必须与「权重是 0」分开，谁来都不许把它折成 0）。
 	if err := requireFields(resp, "con_code", "trade_date"); err != nil {
 		return nil, err
 	}
@@ -143,9 +147,11 @@ func (c *Client) fetchIndexWeightWindow(ctx context.Context, indexCode string, s
 
 // normalizeIndexWeightRows 把整张响应归一成行（不做「只留最新一期」的截取）。
 //
-// 列为空/日期不可解析的行计入 skipped（不静默当成「该期没有这只票」）。
-func normalizeIndexWeightRows(resp *response, fallbackIndex string) ([]market.IndexConstituent, int) {
-	codeIdx := columnIndex(resp, "index_code")
+// 列为空/日期不可解析的行计入 skipped（不静默当成「该期没有这只票」）；
+// 权重缺失不跳过整行——成分名单本身是事实，缺的只是权重。响应里的
+// `index_code` 列不回填到行上：写面按**入参指数**落库，源端回显不参与归属
+// （回显被别人拼错时不至于把行写到别的指数下）。
+func normalizeIndexWeightRows(resp *response) ([]ingest.ConstituentInterval, int) {
 	conIdx := columnIndex(resp, "con_code")
 	dateIdx := columnIndex(resp, "trade_date")
 	weightIdx := columnIndex(resp, "weight")
@@ -153,7 +159,7 @@ func normalizeIndexWeightRows(resp *response, fallbackIndex string) ([]market.In
 		return nil, len(resp.Data.Items)
 	}
 
-	out := make([]market.IndexConstituent, 0, len(resp.Data.Items))
+	out := make([]ingest.ConstituentInterval, 0, len(resp.Data.Items))
 	skipped := 0
 	for _, item := range resp.Data.Items {
 		d, err := time.Parse("20060102", tushareCell(item, dateIdx))
@@ -166,44 +172,39 @@ func normalizeIndexWeightRows(resp *response, fallbackIndex string) ([]market.In
 			skipped++
 			continue
 		}
-		code := tushareCell(item, codeIdx)
-		if code == "" {
-			code = fallbackIndex
-		}
-		out = append(out, market.IndexConstituent{
-			IndexCode: code,
-			Symbol:    symbol,
-			InDate:    d,
-			Weight:    fieldFloat(item, weightIdx),
+		out = append(out, ingest.ConstituentInterval{
+			Symbol: symbol,
+			InDate: d,
+			Weight: fieldFloatPtr(item, weightIdx),
 		})
 	}
 	return out, skipped
 }
 
-// keepLatestSnapshot 只留 `in_date` 最大的一期。
-func keepLatestSnapshot(rows []market.IndexConstituent) []market.IndexConstituent {
+// latestSnapshot 只留 `in_date` 最大的一期，装成快照形状。
+func latestSnapshot(rows []ingest.ConstituentInterval) ingest.IndexWeightSnapshot {
 	var latest time.Time
 	for _, row := range rows {
 		if row.InDate.After(latest) {
 			latest = row.InDate
 		}
 	}
-	out := make([]market.IndexConstituent, 0, len(rows))
+	snap := ingest.IndexWeightSnapshot{TradeDate: latest, Rows: make([]ingest.IndexWeightRow, 0, len(rows))}
 	for _, row := range rows {
 		if row.InDate.Equal(latest) {
-			out = append(out, row)
+			snap.Rows = append(snap.Rows, ingest.IndexWeightRow{Symbol: row.Symbol, Weight: row.Weight})
 		}
 	}
-	return out
+	return dedupeSnapshot(snap)
 }
 
 // dedupeSnapshot 按 symbol 去重（同一期重复出现时后到者覆盖权重）。
 //
 // 表上没有唯一键，重复行落库会让读面把同一只票算两次；源端目前不重复，
 // 这里只是防线。
-func dedupeSnapshot(snap *ingest.IndexWeightSnapshot) *ingest.IndexWeightSnapshot {
+func dedupeSnapshot(snap ingest.IndexWeightSnapshot) ingest.IndexWeightSnapshot {
 	seen := make(map[string]int, len(snap.Rows))
-	rows := make([]market.IndexConstituent, 0, len(snap.Rows))
+	rows := make([]ingest.IndexWeightRow, 0, len(snap.Rows))
 	for _, row := range snap.Rows {
 		if at, ok := seen[row.Symbol]; ok {
 			rows[at] = row
@@ -212,7 +213,7 @@ func dedupeSnapshot(snap *ingest.IndexWeightSnapshot) *ingest.IndexWeightSnapsho
 		seen[row.Symbol] = len(rows)
 		rows = append(rows, row)
 	}
-	return &ingest.IndexWeightSnapshot{TradeDate: snap.TradeDate, Rows: rows}
+	return ingest.IndexWeightSnapshot{TradeDate: snap.TradeDate, Rows: rows}
 }
 
 // monthWindow 是一个自然月窗口（首尾月按调用方区间裁剪）。

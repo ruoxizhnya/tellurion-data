@@ -1,6 +1,6 @@
 # ADR-0014 · contracts v0.17.0 残留字段的三态判定（Weight / Dividend.PayDate / MarketRegime.Sentiment）
 
-- 状态：已裁决（2026-12-01）
+- 状态：已裁决（2026-12-01；**决策一已被 [ADR-0015](0015-成分权重拒收零与容忍边界.md) 推翻**，其余三条仍有效）
 - 决策：本仓（数据面负责人）
 - 关联：contracts `v0.17.0`（CONTRACTS-REQ-02、AD-7、AD-11）、ADR-0008 §决策三（零写者挂起）、ADR-0009（参考数据形状收口）、ADR-0013（数据源模块注册表）、`docs/db-schema.md` §7/§9、台账 `DATA-CONTRACTS-PIN-V017`
 
@@ -8,7 +8,9 @@
 
 升 contracts pin 到 `v0.17.0` 时，同批「把缺失与零值分开」的字段里有三个本仓没动：`market.IndexConstituent.Weight`（仍是 `float64`）、`market.Dividend.PayDate`（改成 `*time.Time` 但本仓没有代码引用）、`domain.MarketRegime.Sentiment`（同上）。「没动」不能当作结论——要么它们确实该按三态改，要么给出可核的判定与反例。本 ADR 逐字段裁决。
 
-## 决策一：`IndexConstituent.Weight` **不指针化**（本仓语义上 0 与缺失是同一件事）
+> **⚠ 决策一已被 [ADR-0015](0015-成分权重拒收零与容忍边界.md) 推翻（2026-12-01）**：写面不再把 `0` 静默折成 `NULL`，改为拒收（`ErrZeroIndexWeight`），容忍只留在 adapter（缺失 ⇒ `nil`）。下面决策一的正文保留为历史记录，**不要照它实现**；决策二/三/四仍然有效。
+
+## 决策一（已被 ADR-0015 推翻，仅存档）：`IndexConstituent.Weight` **不指针化**（本仓语义上 0 与缺失是同一件事）
 
 **事实（可核）**：
 
@@ -25,6 +27,8 @@
 **反例（让它成立的唯一情形）**：出现一个**能证明「0 是真实观测」**的源（例如某指数公开披露某成分权重恰为 `0.0000%`），**且**本仓出现按权重加权的消费。今天两条都不成立：v2 设计里没有「按成分权重加权」的落点（票池只用成分名单）；等权指数由 `N` 算，退出由 `out_date` 表达，不需要 `weight=0` 这个信号。
 
 **重开条件（三条同时满足才另立单）**：① 出现能证明 0 是观测的源；② 出现按成分权重做加权计算的消费方；③ **三处一起改** —— contracts 类型（`*float64`）、同步取权重规则（`row.Weight != 0` 的跳过逻辑）、读写面（`nullIfZeroFloat` 与 `COALESCE(weight, 0)`）。**只改类型一律拒收**：守卫用例 `TestIndexConstituentWeightZeroMeansUnknown` 会红，并指向本条。
+
+> 上面这段是当时的判定，**已被 ADR-0015 作废**（该守卫用例已删除，替换为 `TestIndexConstituentWeightZeroIsRejected`；写面 `nullIfZeroFloat` 也已删除）。保留原文只为记录「当时为什么这么想」。
 
 **已知代价（接受）**：读面把「权重未知」呈现为 `0`。任何做半衰/加权的消费方必须按本仓口径把 `0` 读成「未知」而非「归零」；这条代价与 `market_cap` 的 AD-7 不同——后者 0 是合法观测，前者 0 已被本仓定义为无观测。
 
@@ -55,7 +59,7 @@
 
 | 字段 | 判定 | 依据 | 动作 |
 |---|---|---|---|
-| `IndexConstituent.Weight` | **不必改**（0 ≡ 无观测，非三态字段） | 写面 `nullIfZeroFloat`、读面 `COALESCE(weight,0)`、取权重规则 `KeepsLatestNonZeroWeight` 三处一致 | 不改；加守卫 `TestIndexConstituentWeightZeroMeansUnknown`；三处任何一处被改都要先重开本条 |
+| `IndexConstituent.Weight` | ~~**不必改**（0 ≡ 无观测，非三态字段）~~ **已被 ADR-0015 推翻** | 原依据（写面 `nullIfZeroFloat`、读面 `COALESCE(weight,0)`、取权重规则三处一致）本身是「三处巧合」，不是领域语义 | 见 ADR-0015：写面拒收 `&0`、adapter 缺失 ⇒ `nil`、守卫 `TestIndexConstituentWeightZeroIsRejected` |
 | `Dividend.PayDate` | **本仓不消费**（已裁决挂起） | 零读/写代码；写者归 core；`DATA-DIVIDENDS` ⏸ + ADR-0008 决策三 + db-schema §9 | 不改；重开沿用 `DATA-DIVIDENDS` |
 | `MarketRegime.Sentiment` | **非本仓概念** | 全仓零引用；regime 派生归 analytics/core | 不改；若需落库另立单 |
 | `BacktestResult.MaxDrawdownDate` | **非本仓产物** | 回测结果归 core | 不改 |

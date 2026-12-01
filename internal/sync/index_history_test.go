@@ -7,15 +7,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ruoxizhnya/tellurion-contracts/domain/market"
-
 	"tellurion-data/internal/ingest"
 )
 
 func snapshotAt(day time.Time, symbols ...string) ingest.IndexWeightSnapshot {
-	rows := make([]market.IndexConstituent, 0, len(symbols))
+	rows := make([]ingest.IndexWeightRow, 0, len(symbols))
 	for _, symbol := range symbols {
-		rows = append(rows, market.IndexConstituent{IndexCode: "000300.SH", Symbol: symbol, InDate: day})
+		rows = append(rows, ingest.IndexWeightRow{Symbol: symbol})
 	}
 	return ingest.IndexWeightSnapshot{TradeDate: day, Rows: rows}
 }
@@ -39,8 +37,8 @@ func outDateIs(got *time.Time, want time.Time) bool {
 // outDateIsOpen 判定开放区间：仍在指数内 ⇒ OutDate 为 nil。
 func outDateIsOpen(got *time.Time) bool { return got == nil }
 
-func rowsBySymbol(rows []market.IndexConstituent) map[string]market.IndexConstituent {
-	out := make(map[string]market.IndexConstituent, len(rows))
+func rowsBySymbol(rows []ingest.ConstituentInterval) map[string]ingest.ConstituentInterval {
+	out := make(map[string]ingest.ConstituentInterval, len(rows))
 	for _, row := range rows {
 		out[row.Symbol] = row
 	}
@@ -90,7 +88,7 @@ func TestDeriveIndexConstituentIntervals_ReentryProducesTwoIntervals(t *testing.
 	if err != nil {
 		t.Fatalf("derive: %v", err)
 	}
-	var intervals []market.IndexConstituent
+	var intervals []ingest.ConstituentInterval
 	for _, row := range rows {
 		if row.Symbol == "600519.SH" {
 			intervals = append(intervals, row)
@@ -108,23 +106,44 @@ func TestDeriveIndexConstituentIntervals_ReentryProducesTwoIntervals(t *testing.
 }
 
 // 权重取区间内最后一次非空观测：中间期缺权重时不把已有值擦成 0。
-func TestDeriveIndexConstituentIntervals_KeepsLatestNonZeroWeight(t *testing.T) {
+// 权重取区间内最后一次**已披露**的观测：中间期未披露（nil）时不把已有值擦掉，
+// 也不把 nil 当成 0（ADR-0015：nil = 源端没给，0 = 源端给了 0）。
+func TestDeriveIndexConstituentIntervals_KeepsLatestDisclosedWeight(t *testing.T) {
 	first, second := day("2021-01-29"), day("2021-02-26")
 	rows, err := DeriveIndexConstituentIntervals("000300.SH", []ingest.IndexWeightSnapshot{
-		{TradeDate: first, Rows: []market.IndexConstituent{
-			{IndexCode: "000300.SH", Symbol: "600519.SH", InDate: first, Weight: 3.1},
+		{TradeDate: first, Rows: []ingest.IndexWeightRow{
+			{Symbol: "600519.SH", Weight: floatPtr(3.1)},
 		}},
-		{TradeDate: second, Rows: []market.IndexConstituent{
-			{IndexCode: "000300.SH", Symbol: "600519.SH", InDate: second},
+		{TradeDate: second, Rows: []ingest.IndexWeightRow{
+			{Symbol: "600519.SH"},
 		}},
 	})
 	if err != nil {
 		t.Fatalf("derive: %v", err)
 	}
-	if got := rowsBySymbol(rows)["600519.SH"]; got.Weight != 3.1 {
-		t.Fatalf("weight = %v, want 3.1 (zero observation must not erase it)", got.Weight)
+	got := rowsBySymbol(rows)["600519.SH"]
+	if got.Weight == nil || *got.Weight != 3.1 {
+		t.Fatalf("weight = %v, want 3.1 (未披露的一期不得擦掉已披露的权重)", got.Weight)
 	}
 }
+
+// 源端明确给出的 0 必须原样带到写面（由写面拒收），不在差分层折成 nil。
+func TestDeriveIndexConstituentIntervals_PassesExplicitZeroWeightThrough(t *testing.T) {
+	spot := day("2021-01-29")
+	rows, err := DeriveIndexConstituentIntervals("000300.SH", []ingest.IndexWeightSnapshot{
+		{TradeDate: spot, Rows: []ingest.IndexWeightRow{{Symbol: "600519.SH", Weight: floatPtr(0)}}},
+	})
+	if err != nil {
+		t.Fatalf("derive: %v", err)
+	}
+	got := rowsBySymbol(rows)["600519.SH"]
+	if got.Weight == nil || *got.Weight != 0 {
+		t.Fatalf("weight = %v, want explicit 0 原样下传（写面负责拒收）", got.Weight)
+	}
+}
+
+// floatPtr 造一个「源端明确给出」的权重。
+func floatPtr(v float64) *float64 { return &v }
 
 // 输入乱序要按快照日重排：区间边界不能依赖调用方传入顺序。
 func TestDeriveIndexConstituentIntervals_SortsSnapshotsByDate(t *testing.T) {
@@ -156,7 +175,7 @@ func TestDeriveIndexConstituentIntervals_RejectsAmbiguousInput(t *testing.T) {
 		"no snapshots":    {"000300.SH", nil},
 		"duplicate date":  {"000300.SH", []ingest.IndexWeightSnapshot{snapshotAt(first, "600519.SH"), snapshotAt(first, "000001.SZ")}},
 		"empty snapshot":  {"000300.SH", []ingest.IndexWeightSnapshot{{TradeDate: first}}},
-		"zero trade date": {"000300.SH", []ingest.IndexWeightSnapshot{{Rows: []market.IndexConstituent{{Symbol: "600519.SH"}}}}},
+		"zero trade date": {"000300.SH", []ingest.IndexWeightSnapshot{{Rows: []ingest.IndexWeightRow{{Symbol: "600519.SH"}}}}},
 	}
 	for name, tc := range cases {
 		if _, err := DeriveIndexConstituentIntervals(tc.code, tc.snapshots); err == nil {

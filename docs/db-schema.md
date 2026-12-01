@@ -403,6 +403,12 @@ session, sessionid, privatekey
 
 取数面：`tushare.Client.FetchIndexWeightSnapshots`（多期，按自然月分片）/ `FetchIndexConstituents`（窗口内最新一期）。DDL 在 `internal/schema/market.go`，`schema.TableNames()` 已登记。
 
+**权重三态（ADR-0015，2026-12-01）**：容忍只在 adapter——`index_weight` 缺列 / 空格子 ⇒ `nil`，显式数值 `0` ⇒ `&0` 原样下传；差分只「不覆盖未披露」、不折零；写面 `nil` 写 SQL `NULL`、`&0` 拒写（`store.ErrZeroIndexWeight`）。旧实现里写面 `nullIfZeroFloat` 的 `0 → NULL` 静默折叠已删除。
+
+**为什么读面仍是 `COALESCE(weight, 0)`**：契约类型 `market.IndexConstituent.Weight` 是 `float64`，没有第三个取值可表达「未知」；对 `NULL` 报错会把「源端合法未披露」变成整个端点失败。写面拒收 `0` 之后本列**永不等于 0**，于是 `0 ⇔ 未知` 是**总编码**（`0` 只有一个含义）。若将来契约指针化（跨仓），三处一起改：契约类型 + 读面去 `COALESCE` + 写面允许 `&0`。
+
+**已知残留**：DB 层无 `CHECK (weight IS NULL OR weight > 0)`——`internal/schema/guard.go` 的回填框架只支持 NOT NULL 与白名单 `CHECK ... IN (...)`，装不下区间断言；手写 SQL 旁路写 `0` 时读面会静默当未知。出现第二个写者时先立单补这条约束。
+
 **字段与语义**：
 
 | 列 | 类型 | 口径 |
@@ -412,7 +418,7 @@ session, sessionid, privatekey
 | `symbol` | `TEXT NOT NULL` | 成分股代码，`600519.SH` 形式 |
 | `in_date` | `DATE` | 区间左端，**观测日**：历史回填 = 该票首次出现在月末快照的期日；窗口第一期就在池内也记为该期日（真实进入日未知，不往前编）。当期推进 = 本期快照日 |
 | `out_date` | `DATE` | 区间右端（半开 `[in_date, out_date)`）：**首次观测到它不在快照内的下一期期日**；仍在池内 = `NULL`。同一只票调出后再进入会写两行 |
-| `weight` | `DOUBLE PRECISION` | 该区间内**最后一次非零**观测的源端原值（Tushare 百分比，`0.58` = 0.58%）；`0` = 无有效观测（ADR-0014 决策一），不覆盖上期值；不按日为权重拆段；源端为空 ⇒ `NULL` |
+| `weight` | `DOUBLE PRECISION` | 该区间内**最后一次已披露**观测的源端原值（Tushare 百分比，`0.58` = 0.58%）；源端未披露 ⇒ `NULL`（adapter 的缺失归一，**不覆盖**上期值）；**显式 `0` 被写面拒收**（`ErrZeroIndexWeight`），因此本列**永不等于 0**——读面的 `COALESCE(weight, 0)` 把 `0` 唯一地编码成「未知」（ADR-0015） |
 
 **历史回填口径（`index_constituents_history`）**：
 

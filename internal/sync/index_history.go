@@ -22,8 +22,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ruoxizhnya/tellurion-contracts/domain/market"
-
 	"tellurion-data/internal/ingest"
 )
 
@@ -77,7 +75,11 @@ func (r *ReferenceRunner) syncIndexConstituentsHistory(ctx context.Context, job 
 // 输入必须按期日严格升序（乱序/重复期日直接拒——重复期日会让同一天既当
 // `in_date` 又当 `out_date`，区间语义崩掉）。输出按 (in_date, symbol, out_date)
 // 排序，保证同输入同输出（便于对拍与幂等重跑）。
-func DeriveIndexConstituentIntervals(indexCode string, snapshots []ingest.IndexWeightSnapshot) ([]market.IndexConstituent, error) {
+//
+// 权重按「可缺失」处理（ADR-0015）：某一期 `Weight == nil` = 源端本期未披露，
+// **不覆盖**已观测到的权重；`&0` 是源端明确给出的 0，原样保留交给写面拒收
+// （写面不接受 0 权重，见 `store.ReplaceIndexConstituentHistory`）。
+func DeriveIndexConstituentIntervals(indexCode string, snapshots []ingest.IndexWeightSnapshot) ([]ingest.ConstituentInterval, error) {
 	indexCode = strings.TrimSpace(indexCode)
 	if indexCode == "" {
 		return nil, fmt.Errorf("index constituent history: index_code is required")
@@ -103,8 +105,8 @@ func DeriveIndexConstituentIntervals(indexCode string, snapshots []ingest.IndexW
 		}
 	}
 
-	open := make(map[string]*market.IndexConstituent, len(sorted[0].Rows))
-	closed := make([]market.IndexConstituent, 0, len(sorted[0].Rows))
+	open := make(map[string]*ingest.ConstituentInterval, len(sorted[0].Rows))
+	closed := make([]ingest.ConstituentInterval, 0, len(sorted[0].Rows))
 
 	for _, snap := range sorted {
 		day := snap.TradeDate
@@ -116,12 +118,13 @@ func DeriveIndexConstituentIntervals(indexCode string, snapshots []ingest.IndexW
 			}
 			present[symbol] = struct{}{}
 			if current, ok := open[symbol]; ok {
-				if row.Weight != 0 {
+				// 本期未披露（nil）不覆盖上期观测；0 是源端明确给的值，原样带出。
+				if row.Weight != nil {
 					current.Weight = row.Weight
 				}
 				continue
 			}
-			open[symbol] = &market.IndexConstituent{
+			open[symbol] = &ingest.ConstituentInterval{
 				IndexCode: indexCode,
 				Symbol:    symbol,
 				InDate:    day,
@@ -139,7 +142,7 @@ func DeriveIndexConstituentIntervals(indexCode string, snapshots []ingest.IndexW
 		}
 	}
 
-	out := make([]market.IndexConstituent, 0, len(closed)+len(open))
+	out := make([]ingest.ConstituentInterval, 0, len(closed)+len(open))
 	out = append(out, closed...)
 	for _, row := range open {
 		out = append(out, *row)

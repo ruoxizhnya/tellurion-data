@@ -28,6 +28,16 @@ type TradingDay struct {
 	IsTradingDay bool
 }
 
+// IndexWeightRow 是一期快照里的一行成分。
+//
+// `Weight` 是可缺失的（`nil` = 源端本期**未披露**权重，见 ADR-0015）：这就把
+// 「拿不到权重」与「权重真的是 0」分开在两处表达——前者 `nil`，后者 `&0`。
+// 本仓不给 `float64` 留默认值，正是为了避免「0 被悄悄当缺失」（或反过来）。
+type IndexWeightRow struct {
+	Symbol string
+	Weight *float64
+}
+
 // IndexWeightSnapshot 是 `index_weight` 的一期月末快照（`TradeDate` 为该期
 // 发布日，`Rows` 是该期整张成分表）。
 //
@@ -35,7 +45,19 @@ type TradingDay struct {
 // `in_date/out_date` 只能靠相邻两期差分推导——只拿一期永远写不出「何时调出」。
 type IndexWeightSnapshot struct {
 	TradeDate time.Time
-	Rows      []market.IndexConstituent
+	Rows      []IndexWeightRow
+}
+
+// ConstituentInterval 是一条 `in_date/out_date` 区间行（差分后的写面形状）。
+//
+// 与契约的 `market.IndexConstituent` 的区别只在 `Weight` 的可缺失性：区间可能
+// 「从未有过权重观测」（`nil`），把它折成 0 会让读面把未知读成「权重归零」。
+type ConstituentInterval struct {
+	IndexCode string
+	Symbol    string
+	InDate    time.Time
+	OutDate   *time.Time
+	Weight    *float64
 }
 
 // DailyBasic 是 `market.daily_basic` 的一行（Tushare `daily_basic` 的估值截面）。
@@ -67,7 +89,10 @@ type ReferenceTransport interface {
 	// FetchTradeCalendar 取 exchange 在 [start, end] 的日历；零值日期 = 不限。
 	FetchTradeCalendar(ctx context.Context, exchange string, start, end time.Time) ([]TradingDay, error)
 	// FetchIndexConstituents 取指数在 [start, end] 内最新一期成分（含权重）。
-	FetchIndexConstituents(ctx context.Context, indexCode string, start, end time.Time) ([]market.IndexConstituent, error)
+	//
+	// 权重可缺失（`IndexWeightRow.Weight == nil` = 源端本期未披露，ADR-0015）；
+	// 传输层不许把「没给」和「给了 0」折成同一个值。
+	FetchIndexConstituents(ctx context.Context, indexCode string, start, end time.Time) (IndexWeightSnapshot, error)
 	// FetchIndexWeightSnapshots 取指数在 [start, end] 内的**全部**月末快照。
 	FetchIndexWeightSnapshots(ctx context.Context, indexCode string, start, end time.Time) ([]IndexWeightSnapshot, error)
 }

@@ -169,10 +169,10 @@ func TestReferenceRunner_LiveIndexConstituentHistory(t *testing.T) {
 
 	raw, err := client.FetchIndexConstituents(ctx, indexCode, asOf, asOf)
 	require.NoError(t, err)
-	require.NotEmpty(t, raw)
+	require.NotEmpty(t, raw.Rows)
 
-	rawSymbols := make(map[string]float64, len(raw))
-	for _, row := range raw {
+	rawSymbols := make(map[string]*float64, len(raw.Rows))
+	for _, row := range raw.Rows {
 		rawSymbols[row.Symbol] = row.Weight
 	}
 	assert.Equal(t, len(rawSymbols), len(stored),
@@ -182,8 +182,8 @@ func TestReferenceRunner_LiveIndexConstituentHistory(t *testing.T) {
 		if !assert.True(t, ok, "%s 在 Tushare 快照内但库内解析缺失", symbol) {
 			continue
 		}
-		if rawWeight != 0 {
-			assert.InDelta(t, rawWeight, storedWeight, 1e-9, "%s 权重与 Tushare 原值不一致", symbol)
+		if rawWeight != nil {
+			assert.InDelta(t, *rawWeight, storedWeight, 1e-9, "%s 权重与 Tushare 原值不一致", symbol)
 		}
 	}
 

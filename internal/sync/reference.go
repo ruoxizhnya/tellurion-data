@@ -60,7 +60,7 @@ func IsReferenceJobType(jobType string) bool {
 type ReferenceTransport interface {
 	FetchStocks(ctx context.Context, exchange, listStatus string) ([]market.Stock, error)
 	FetchTradeCalendar(ctx context.Context, exchange string, start, end time.Time) ([]ingest.TradingDay, error)
-	FetchIndexConstituents(ctx context.Context, indexCode string, start, end time.Time) ([]market.IndexConstituent, error)
+	FetchIndexConstituents(ctx context.Context, indexCode string, start, end time.Time) (ingest.IndexWeightSnapshot, error)
 	FetchIndexWeightSnapshots(ctx context.Context, indexCode string, start, end time.Time) ([]ingest.IndexWeightSnapshot, error)
 	FetchFundamentalsRange(ctx context.Context, symbol, startPeriod, endPeriod string) ([]market.Fundamental, error)
 	FetchDailyBasicRange(ctx context.Context, symbol, startDate, endDate string) ([]ingest.DailyBasic, error)
@@ -70,8 +70,10 @@ type ReferenceTransport interface {
 type ReferenceWriter interface {
 	UpsertStocks(ctx context.Context, stocks []market.Stock) (int, error)
 	UpsertTradingDays(ctx context.Context, days []store.TradingDay) (int, error)
-	AdvanceIndexConstituents(ctx context.Context, indexCode string, snapshot time.Time, rows []market.IndexConstituent) (int, error)
-	ReplaceIndexConstituentHistory(ctx context.Context, indexCode string, rows []market.IndexConstituent) (int, error)
+	// 成分两腿的 `Weight` 都是可缺失的内部形状（`nil` = 源端未披露，ADR-0015）；
+	// 写面拒收显式 0 权重，不替调用方把 0 折成 NULL。
+	AdvanceIndexConstituents(ctx context.Context, indexCode string, snapshot time.Time, rows []ingest.IndexWeightRow) (int, error)
+	ReplaceIndexConstituentHistory(ctx context.Context, indexCode string, rows []ingest.ConstituentInterval) (int, error)
 	UpsertFundamentals(ctx context.Context, rows []market.Fundamental) (int, error)
 	UpsertDailyBasic(ctx context.Context, rows []store.DailyBasic) (int, error)
 }
@@ -239,46 +241,23 @@ func (r *ReferenceRunner) syncIndexConstituents(ctx context.Context, job Job) (i
 			ErrInvalidParams, end.Format("2006-01-02"), start.Format("2006-01-02"))
 	}
 
-	rows, err := r.Transport.FetchIndexConstituents(ctx, indexCode, start, end)
+	snapshot, err := r.Transport.FetchIndexConstituents(ctx, indexCode, start, end)
 	if err != nil {
 		return ingest.ProcessResult{}, fmt.Errorf("reference index constituents: fetch: %w", err)
 	}
-	snapshot, err := singleSnapshotDate(indexCode, rows)
-	if err != nil {
-		return ingest.ProcessResult{}, err
+	if snapshot.TradeDate.IsZero() {
+		return ingest.ProcessResult{}, fmt.Errorf("reference index constituents: %s: fetch returned a snapshot with zero trade_date", indexCode)
 	}
-	written, err := r.Writer.AdvanceIndexConstituents(ctx, indexCode, snapshot, rows)
+	written, err := r.Writer.AdvanceIndexConstituents(ctx, indexCode, snapshot.TradeDate, snapshot.Rows)
 	if err != nil {
 		return ingest.ProcessResult{}, fmt.Errorf("reference index constituents: persist: %w", err)
 	}
 	return ingest.ProcessResult{
 		DataType:  job.JobType,
 		Source:    r.source(),
-		Fetched:   len(rows),
+		Fetched:   len(snapshot.Rows),
 		Persisted: written,
 	}, nil
-}
-
-// singleSnapshotDate 校验一批成分行确实来自同一期快照。
-//
-// 混期会让 `AdvanceIndexConstituents` 用错误的 `in_date/out_date` 边界推进
-// 区间（例如把两期并集当成一期，调出票永远关不掉），所以这里拒收而不是取
-// 第一行的日期糊过去。
-func singleSnapshotDate(indexCode string, rows []market.IndexConstituent) (time.Time, error) {
-	if len(rows) == 0 {
-		return time.Time{}, fmt.Errorf("reference index constituents: %s: fetch returned no rows", indexCode)
-	}
-	snapshot := rows[0].InDate
-	if snapshot.IsZero() {
-		return time.Time{}, fmt.Errorf("reference index constituents: %s: row has zero in_date", indexCode)
-	}
-	for i, row := range rows {
-		if !row.InDate.Equal(snapshot) {
-			return time.Time{}, fmt.Errorf("reference index constituents: %s: row %d in_date %s differs from %s (mixed snapshots)",
-				indexCode, i, row.InDate.Format("2006-01-02"), snapshot.Format("2006-01-02"))
-		}
-	}
-	return snapshot, nil
 }
 
 // syncFundamentals 按**报告期**区间一次拉全多只票的财报并 upsert。

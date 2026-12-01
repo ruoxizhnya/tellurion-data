@@ -18,8 +18,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"tellurion-data/internal/ingest"
 	"tellurion-data/internal/store"
 )
+
+// weightOf 造一个「源端明确披露」的权重（ADR-0015 三态：nil = 未披露）。
+func weightOf(v float64) *float64 { return &v }
 
 func TestReferenceWriter_PG_UpsertStocksOverwritesAndPreservesUnknowns(t *testing.T) {
 	pool := pgPool(t)
@@ -104,10 +108,10 @@ func TestReferenceWriter_PG_ReplaceIndexConstituentHistoryIsIdempotentPerIndex(t
 
 	start := time.Date(2021, 1, 29, 0, 0, 0, 0, time.UTC)
 	end := time.Date(2021, 7, 30, 0, 0, 0, 0, time.UTC)
-	rows := []market.IndexConstituent{
-		{IndexCode: "000300.SH", Symbol: "600519.SH", InDate: start, Weight: 3.1},
-		{IndexCode: "000300.SH", Symbol: "000001.SZ", InDate: start, OutDate: &end, Weight: 1.0},
-		{IndexCode: "000300.SH", Symbol: "600000.SH", InDate: end, Weight: 2.0},
+	rows := []ingest.ConstituentInterval{
+		{IndexCode: "000300.SH", Symbol: "600519.SH", InDate: start, Weight: weightOf(3.1)},
+		{IndexCode: "000300.SH", Symbol: "000001.SZ", InDate: start, OutDate: &end, Weight: weightOf(1.0)},
+		{IndexCode: "000300.SH", Symbol: "600000.SH", InDate: end, Weight: weightOf(2.0)},
 	}
 	written, err := writer.ReplaceIndexConstituentHistory(ctx, "000300.SH", rows)
 	require.NoError(t, err)
@@ -148,16 +152,16 @@ func TestReferenceWriter_PG_AdvanceIndexConstituentsDerivesIntervals(t *testing.
 
 	snap1 := time.Date(2026, 9, 30, 0, 0, 0, 0, time.UTC)
 	snap2 := time.Date(2026, 10, 31, 0, 0, 0, 0, time.UTC)
-	_, err = writer.AdvanceIndexConstituents(ctx, "000300.SH", snap1, []market.IndexConstituent{
-		{IndexCode: "000300.SH", Symbol: "600519.SH", InDate: snap1, Weight: 3.1},
-		{IndexCode: "000300.SH", Symbol: "000001.SZ", InDate: snap1, Weight: 1.0},
+	_, err = writer.AdvanceIndexConstituents(ctx, "000300.SH", snap1, []ingest.IndexWeightRow{
+		{Symbol: "600519.SH", Weight: weightOf(3.1)},
+		{Symbol: "000001.SZ", Weight: weightOf(1.0)},
 	})
 	require.NoError(t, err)
 
 	// 第二期：000001.SZ 调出，600519.SH 权重变，600000.SH 新进。
-	_, err = writer.AdvanceIndexConstituents(ctx, "000300.SH", snap2, []market.IndexConstituent{
-		{IndexCode: "000300.SH", Symbol: "600519.SH", InDate: snap2, Weight: 3.2},
-		{IndexCode: "000300.SH", Symbol: "600000.SH", InDate: snap2, Weight: 2.0},
+	_, err = writer.AdvanceIndexConstituents(ctx, "000300.SH", snap2, []ingest.IndexWeightRow{
+		{Symbol: "600519.SH", Weight: weightOf(3.2)},
+		{Symbol: "600000.SH", Weight: weightOf(2.0)},
 	})
 	require.NoError(t, err)
 
@@ -181,9 +185,9 @@ func TestReferenceWriter_PG_AdvanceIndexConstituentsDerivesIntervals(t *testing.
 	assert.InDelta(t, 3.2, weight, 1e-9, "surviving symbol keeps one open row with latest weight")
 
 	// 同期重放：不新增行。
-	_, err = writer.AdvanceIndexConstituents(ctx, "000300.SH", snap2, []market.IndexConstituent{
-		{IndexCode: "000300.SH", Symbol: "600519.SH", InDate: snap2, Weight: 3.2},
-		{IndexCode: "000300.SH", Symbol: "600000.SH", InDate: snap2, Weight: 2.0},
+	_, err = writer.AdvanceIndexConstituents(ctx, "000300.SH", snap2, []ingest.IndexWeightRow{
+		{Symbol: "600519.SH", Weight: weightOf(3.2)},
+		{Symbol: "600000.SH", Weight: weightOf(2.0)},
 	})
 	require.NoError(t, err)
 
@@ -251,11 +255,12 @@ func TestReferenceWriter_PG_ReferenceNullabilityRoundTrip(t *testing.T) {
 	require.NotNil(t, bySymbol["600000.SH"].MarketCap)
 
 	// 成分区间：nil = 仍在指数内；有值 = 调出日。
+	// 权重三态（ADR-0015）：未披露 ⇒ SQL NULL ⇒ 读面编码成 0；已披露 ⇒ 原值。
 	inDate := time.Date(2021, 1, 29, 0, 0, 0, 0, time.UTC)
 	outDate := time.Date(2021, 7, 30, 0, 0, 0, 0, time.UTC)
-	_, err = writer.ReplaceIndexConstituentHistory(ctx, "000300.SH", []market.IndexConstituent{
-		{IndexCode: "000300.SH", Symbol: "600519.SH", InDate: inDate, Weight: 3.1},
-		{IndexCode: "000300.SH", Symbol: "000001.SZ", InDate: inDate, OutDate: &outDate, Weight: 1.0},
+	_, err = writer.ReplaceIndexConstituentHistory(ctx, "000300.SH", []ingest.ConstituentInterval{
+		{IndexCode: "000300.SH", Symbol: "600519.SH", InDate: inDate},
+		{IndexCode: "000300.SH", Symbol: "000001.SZ", InDate: inDate, OutDate: &outDate, Weight: weightOf(1.0)},
 	})
 	require.NoError(t, err)
 
@@ -268,6 +273,11 @@ func TestReferenceWriter_PG_ReferenceNullabilityRoundTrip(t *testing.T) {
 	assert.Nil(t, intervals["600519.SH"].OutDate, "仍在指数内 ⇒ out_date NULL ⇒ nil（不是零时刻）")
 	require.NotNil(t, intervals["000001.SZ"].OutDate)
 	assert.Equal(t, outDate, *intervals["000001.SZ"].OutDate)
+
+	// 权重：未披露 ⇒ 库内 NULL ⇒ 读面 0（ADR-0015 的总编码）；已披露 ⇒ 原值。
+	assert.Equal(t, 0.0, intervals["600519.SH"].Weight,
+		"未披露权重必须落成 NULL 并由读面编码成 0（ADR-0015：0 是「未知」的唯一编码）")
+	assert.InDelta(t, 1.0, intervals["000001.SZ"].Weight, 1e-9, "已披露权重读回原值")
 
 	// 时点读面：仍在指数内的那一行 OutDate 仍是 nil（不折成零时刻）。
 	live, err := reader.IndexConstituents(ctx, "000300.SH", inDate.AddDate(0, 1, 0))

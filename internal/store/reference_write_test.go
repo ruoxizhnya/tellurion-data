@@ -3,12 +3,13 @@ package store
 import (
 	"context"
 	"errors"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/ruoxizhnya/tellurion-contracts/domain/market"
+
+	"tellurion-data/internal/ingest"
 )
 
 func newReferenceWriterForTest(t *testing.T, prefix string) (*ReferenceWriter, *fakeWriteDB) {
@@ -25,23 +26,42 @@ func newReferenceWriterForTest(t *testing.T, prefix string) (*ReferenceWriter, *
 // contracts v0.17.0 / AD-7：`market_cap` 是 `*float64` —— nil（拿不到）必须写
 // SQL NULL，显式 0（市值真的是 0）必须原样写 0。把 nil 折成 0 会污染加权计算，
 // 把 0 折成 NULL 会抹掉一个真实观测，两者都不允许。
-// ADR-0014 决策一的守卫：成分权重在本仓是「值类型 + 0 = 无观测」，不是三态字段。
+// ADR-0015 的守卫：写面**不**把 0 权重静默折成 NULL，而是拒收。
 //
-// 把 `IndexConstituent.Weight` 改成 `*float64`，或让 `nullIfZeroFloat(0)` 不再折
-// NULL，都会让它红 —— 这是有意的：那条裁决规定「三处一起改」（contracts 类型 /
-// `DeriveIndexConstituentIntervals` 的取权重规则 / 读写面），只改一处会造成
-// 「类型说可分、数据里永远没有 0」的假三态。
-func TestIndexConstituentWeightZeroMeansUnknown(t *testing.T) {
-	if kind := reflect.TypeOf(market.IndexConstituent{}.Weight).Kind(); kind != reflect.Float64 {
-		t.Fatalf("IndexConstituent.Weight kind = %v, want float64；指针化前先重开 ADR-0014 决策一（三处一起改）", kind)
+// 语义：`nil` = 源端本期未披露（合法，写 NULL）；`&0` = 源端明确给出 0（本仓没有
+// 「0 权重观测」这种语义，拒收并指向本条 ADR）；非零值原样写。任何一处把这条
+// 规则改回去（例如恢复 `nullIfZeroFloat` 式折零），本用例都会红。
+func TestIndexConstituentWeightZeroIsRejected(t *testing.T) {
+	w, _ := newReferenceWriterForTest(t, "market")
+	snapshot := time.Date(2026, 10, 31, 0, 0, 0, 0, time.UTC)
+
+	if _, err := w.ReplaceIndexConstituentHistory(context.Background(), "000300.SH", []ingest.ConstituentInterval{
+		{IndexCode: "000300.SH", Symbol: "600519.SH", InDate: snapshot, Weight: weightPtr(0)},
+	}); !errors.Is(err, ErrZeroIndexWeight) {
+		t.Fatalf("0 权重必须拒收（0 不是观测，未知请传 nil），got %v", err)
 	}
-	if got := nullIfZeroFloat(0); got != nil {
-		t.Fatalf("0 权重必须写 SQL NULL（0 = 无观测），got %v", got)
+	if _, err := w.AdvanceIndexConstituents(context.Background(), "000300.SH", snapshot, []ingest.IndexWeightRow{
+		{Symbol: "600519.SH", Weight: weightPtr(0)},
+	}); !errors.Is(err, ErrZeroIndexWeight) {
+		t.Fatalf("advance 路径同样必须拒收 0 权重，got %v", err)
 	}
-	if got := nullIfZeroFloat(2.5); got != 2.5 {
-		t.Fatalf("非零权重必须原样保留，got %v", got)
+
+	// nil → SQL NULL；非零 → 原值（这两条是「各自表达，不互相冒充」的正面判据）。
+	if got := nullIfNilFloat(nil); got != nil {
+		t.Fatalf("nil 权重必须写 SQL NULL，got %v", got)
+	}
+	if got := nullIfNilFloat(weightPtr(2.5)); got != 2.5 {
+		t.Fatalf("非零权重必须原样写入，got %v", got)
+	}
+	// 绑定层本身也不许折零：拒收发生在校验阶段，但若有人把折叠加回
+	// `nullIfNilFloat`（旧 `nullIfZeroFloat` 的形状），这里必须红。
+	if got := nullIfNilFloat(weightPtr(0)); got != 0.0 {
+		t.Fatalf("0 权重必须原样进绑定层（拒收由 checkIndexWeight 负责），got %v", got)
 	}
 }
+
+// weightPtr 造一个「源端明确给出」的权重。
+func weightPtr(v float64) *float64 { return &v }
 
 func TestReferenceWriter_UpsertStocksDistinguishesNilAndZeroMarketCap(t *testing.T) {
 	w, db := newReferenceWriterForTest(t, "market")
@@ -186,10 +206,10 @@ func TestReferenceWriter_ReplaceIndexConstituentHistoryClearsIndexThenInsertsInt
 	w, db := newReferenceWriterForTest(t, "market")
 	start := time.Date(2021, 1, 29, 0, 0, 0, 0, time.UTC)
 	end := time.Date(2021, 7, 30, 0, 0, 0, 0, time.UTC)
-	rows := []market.IndexConstituent{
-		{IndexCode: "000300.SH", Symbol: "600519.SH", InDate: start, Weight: 3.1},
-		{IndexCode: "000300.SH", Symbol: "000001.SZ", InDate: start, OutDate: &end, Weight: 1.0},
-		{IndexCode: "000300.SH", Symbol: "600000.SH", InDate: end, Weight: 2.0},
+	rows := []ingest.ConstituentInterval{
+		{IndexCode: "000300.SH", Symbol: "600519.SH", InDate: start, Weight: weightPtr(3.1)},
+		{IndexCode: "000300.SH", Symbol: "000001.SZ", InDate: start, OutDate: &end, Weight: weightPtr(1.0)},
+		{IndexCode: "000300.SH", Symbol: "600000.SH", InDate: end, Weight: weightPtr(2.0)},
 	}
 
 	written, err := w.ReplaceIndexConstituentHistory(context.Background(), "000300.SH", rows)
@@ -241,7 +261,7 @@ func TestReferenceWriter_ReplaceIndexConstituentHistoryValidatesRows(t *testing.
 	if _, err := w.ReplaceIndexConstituentHistory(context.Background(), "000300.SH", nil); err == nil {
 		t.Fatal("empty rows must fail: 整段替换不能把该指数清空")
 	}
-	if _, err := w.ReplaceIndexConstituentHistory(context.Background(), "", []market.IndexConstituent{
+	if _, err := w.ReplaceIndexConstituentHistory(context.Background(), "", []ingest.ConstituentInterval{
 		{IndexCode: "000300.SH", Symbol: "600519.SH", InDate: snapshot},
 	}); err == nil {
 		t.Fatal("empty index_code must fail")
@@ -249,18 +269,21 @@ func TestReferenceWriter_ReplaceIndexConstituentHistoryValidatesRows(t *testing.
 
 	for name, tc := range map[string]struct {
 		code string
-		row  market.IndexConstituent
+		row  ingest.ConstituentInterval
 	}{
-		"index mismatch": {"000300.SH", market.IndexConstituent{IndexCode: "000905.SH", Symbol: "600519.SH", InDate: snapshot}},
-		"empty symbol":   {"000300.SH", market.IndexConstituent{IndexCode: "000300.SH", InDate: snapshot}},
-		"zero in_date":   {"000300.SH", market.IndexConstituent{IndexCode: "000300.SH", Symbol: "600519.SH"}},
-		"out before in": {"000300.SH", market.IndexConstituent{IndexCode: "000300.SH", Symbol: "600519.SH",
+		"index mismatch": {"000300.SH", ingest.ConstituentInterval{IndexCode: "000905.SH", Symbol: "600519.SH", InDate: snapshot}},
+		"empty symbol":   {"000300.SH", ingest.ConstituentInterval{IndexCode: "000300.SH", InDate: snapshot}},
+		"zero in_date":   {"000300.SH", ingest.ConstituentInterval{IndexCode: "000300.SH", Symbol: "600519.SH"}},
+		"out before in": {"000300.SH", ingest.ConstituentInterval{IndexCode: "000300.SH", Symbol: "600519.SH",
 			InDate: snapshot, OutDate: &snapshot}},
 		// 指针非 nil 但零时刻不是合法调出日：零值不许当「缺失」蒙过去（AD-11）。
-		"zero out_date": {"000300.SH", market.IndexConstituent{IndexCode: "000300.SH", Symbol: "600519.SH",
+		"zero out_date": {"000300.SH", ingest.ConstituentInterval{IndexCode: "000300.SH", Symbol: "600519.SH",
 			InDate: snapshot, OutDate: &zeroDay}},
+		// 0 权重不是观测（ADR-0015）：写面拒收，不静默折 NULL。
+		"zero weight": {"000300.SH", ingest.ConstituentInterval{IndexCode: "000300.SH", Symbol: "600519.SH",
+			InDate: snapshot, Weight: weightPtr(0)}},
 	} {
-		if _, err := w.ReplaceIndexConstituentHistory(context.Background(), tc.code, []market.IndexConstituent{tc.row}); err == nil {
+		if _, err := w.ReplaceIndexConstituentHistory(context.Background(), tc.code, []ingest.ConstituentInterval{tc.row}); err == nil {
 			t.Fatalf("%s: want error, got nil", name)
 		}
 	}
@@ -276,10 +299,10 @@ func TestReferenceWriter_AdvanceIndexConstituentsClosesInsertsAndUpdatesWeights(
 	// exec0=关闭 2 行；exec1=插入 1；exec2=插入 0 ⇒ 退化为权重更新 1；exec4=插入 1。
 	db.tx.affected = []int64{2, 1, 0, 1, 1}
 
-	rows := []market.IndexConstituent{
-		{IndexCode: "000300.SH", Symbol: "600519.SH", InDate: snapshot, Weight: 3.2},
-		{IndexCode: "000300.SH", Symbol: "000001.SZ", InDate: snapshot, Weight: 1.1},
-		{IndexCode: "000300.SH", Symbol: "600000.SH", InDate: snapshot, Weight: 2.0},
+	rows := []ingest.IndexWeightRow{
+		{Symbol: "600519.SH", Weight: weightPtr(3.2)},
+		{Symbol: "000001.SZ", Weight: weightPtr(1.1)},
+		{Symbol: "600000.SH", Weight: weightPtr(2.0)},
 	}
 	written, err := w.AdvanceIndexConstituents(context.Background(), "000300.SH", snapshot, rows)
 	if err != nil {
@@ -315,19 +338,19 @@ func TestReferenceWriter_AdvanceIndexConstituentsClosesInsertsAndUpdatesWeights(
 func TestReferenceWriter_AdvanceIndexConstituentsValidatesInput(t *testing.T) {
 	w, db := newReferenceWriterForTest(t, "market")
 	snapshot := time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)
-	row := market.IndexConstituent{IndexCode: "000300.SH", Symbol: "600519.SH", InDate: snapshot}
+	row := ingest.IndexWeightRow{Symbol: "600519.SH"}
 
-	if _, err := w.AdvanceIndexConstituents(context.Background(), "", snapshot, []market.IndexConstituent{row}); err == nil {
+	if _, err := w.AdvanceIndexConstituents(context.Background(), "", snapshot, []ingest.IndexWeightRow{row}); err == nil {
 		t.Fatal("empty index_code must fail")
 	}
-	if _, err := w.AdvanceIndexConstituents(context.Background(), "000300.SH", time.Time{}, []market.IndexConstituent{row}); err == nil {
+	if _, err := w.AdvanceIndexConstituents(context.Background(), "000300.SH", time.Time{}, []ingest.IndexWeightRow{row}); err == nil {
 		t.Fatal("zero snapshot must fail")
 	}
 	if _, err := w.AdvanceIndexConstituents(context.Background(), "000300.SH", snapshot, nil); err == nil {
 		t.Fatal("empty rows must fail")
 	}
 	if _, err := w.AdvanceIndexConstituents(context.Background(), "000300.SH", snapshot,
-		[]market.IndexConstituent{{IndexCode: "000300.SH", InDate: snapshot}}); err == nil {
+		[]ingest.IndexWeightRow{{}}); err == nil {
 		t.Fatal("empty symbol must fail")
 	}
 	if db.beginCalls != 0 {
