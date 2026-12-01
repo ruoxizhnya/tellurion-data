@@ -49,6 +49,7 @@ package repoguard
 //     报告文件只会逼人写假报告；但 mutation.log 的四要素（R-E）一样要满足。
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -77,6 +78,15 @@ var v2IndexEntryPattern = regexp.MustCompile("(?m)^\\s*[-*]\\s*`?E-[A-Z][0-9]+-[
 // v2NoneLinePattern 命中显式的 none 声明行，理由写在同一条破折号之后：
 // `[R] none —— 本文件无产物类验收，原因：…`
 var v2NoneLinePattern = regexp.MustCompile(`(?i)^\[r\]\s*none\b\s*[—\-:：]*\s*(.*)$`)
+
+// v2EntryBulletPattern 命中一条登记条目的行首：`-`/`*`，可选 `[R]`/`[Q]`/`[T]` 前缀。
+// 条目之外的任何文字（正文、续行、注释、代码块）都不算登记，见 v2EntryEID。
+var v2EntryBulletPattern = regexp.MustCompile(`^[-*]\s+(?:\[[A-Z]{1,3}\]\s*)*`)
+
+// v2StandaloneEIDPattern 只匹配「独立的」E-ID —— 前后不能是路径/文件名字符。
+// 于是 `reports/v2/E-V36-1/mutation.log`、`docs/…/E-V33-3.md` 这类**指向证据的路径**
+// 与 `E-V36-10` 这种更长编号都不会被当成一次登记（正文写证据路径不该被罚）。
+var v2StandaloneEIDPattern = regexp.MustCompile(`(?:^|[^A-Za-z0-9_./\\-])(E-[A-Z][0-9]+-[0-9]+)(?:$|[^A-Za-z0-9_./\\-])`)
 
 // R-E 的四个要素各自的识别式（按语义认，不绑定某一种排版：
 // core 的 W0 日志写 `→ exit 1` 或 `退出码：0`，data 的日志写 `exit code : 1`，三者都算）。
@@ -197,8 +207,21 @@ type v2CoverageFile struct {
 // v2MergeCoverage 汇总全部登记文件，并落实 R-F（跨文件重复）与 R-G（§3 矩阵白名单）。
 func v2MergeCoverage(t *testing.T, files []v2CoverageFile) v2Merged {
 	t.Helper()
+	reg, issues := v2MergeIssues(files)
+	for _, issue := range issues {
+		t.Errorf("%s", issue)
+	}
+	return reg
+}
+
+// v2MergeIssues 是 v2MergeCoverage 的纯逻辑（汇总表 + R-F/R-G 问题列表）。
+//
+// 与上报分开的理由：TestV2EvidenceParserCounting 要用纯字符串夹具钉住「解析口径改宽
+// 之后重复登记仍然报红」，不能靠往磁盘写假登记文件来验（那会把门禁自己的输入弄脏）。
+func v2MergeIssues(files []v2CoverageFile) (v2Merged, []string) {
 	reg := v2Merged{source: map[string]string{}}
 	design := v2DesignEIDSet()
+	var issues []string
 
 	for _, f := range files {
 		products, tests, none, reason := v2ParseCoverage(f.text)
@@ -207,45 +230,75 @@ func v2MergeCoverage(t *testing.T, files []v2CoverageFile) v2Merged {
 		}
 		for _, id := range products {
 			reg.products = append(reg.products, id)
-			v2RecordSource(t, &reg, id, f.name)
+			if issue := v2RecordSource(&reg, id, f.name); issue != "" {
+				issues = append(issues, issue)
+			}
 		}
 		for _, id := range tests {
 			reg.tests = append(reg.tests, id)
-			v2RecordSource(t, &reg, id, f.name)
+			if issue := v2RecordSource(&reg, id, f.name); issue != "" {
+				issues = append(issues, issue)
+			}
 		}
 	}
 
 	for _, id := range v2UniqueSorted(append(append([]string{}, reg.products...), reg.tests...)) {
 		if !design[id] {
-			t.Errorf("R-G 失败：%s 登记了 %s，但设计 §3 验收矩阵里没有这个编号（自造或拼错；矩阵见 tellurion-docs/docs/design/v2-0-implementation-design.md §3）", reg.source[id], id)
+			issues = append(issues, fmt.Sprintf("R-G 失败：%s 登记了 %s，但设计 §3 验收矩阵里没有这个编号（自造或拼错；矩阵见 tellurion-docs/docs/design/v2-0-implementation-design.md §3）", reg.source[id], id))
 		}
 	}
 
 	reg.products = v2UniqueSorted(reg.products)
 	reg.tests = v2UniqueSorted(reg.tests)
-	return reg
+	return reg, issues
 }
 
-// v2RecordSource 记录 E-ID 的来源文件，第二次出现即 R-F 报红。
-func v2RecordSource(t *testing.T, reg *v2Merged, id, file string) {
-	t.Helper()
+// v2RecordSource 记录 E-ID 的来源文件，第二次出现即返回 R-F 问题（空串表示首次登记）。
+func v2RecordSource(reg *v2Merged, id, file string) string {
 	if first, ok := reg.source[id]; ok {
 		if first == file {
-			t.Errorf("R-F 失败：%s 在同一个文件 %s 里登记了两次 —— 一条 E-ID 只允许一条登记", id, file)
-			return
+			return fmt.Sprintf("R-F 失败：%s 在同一个文件 %s 里登记了两次 —— 一条 E-ID 只允许一条登记", id, file)
 		}
-		t.Errorf("R-F 失败：%s 同时出现在 %s 与 %s（跨文件重复）—— 并行会话各自认领同一条时会静默合并成一条看起来正常的登记，必须由人裁决归属后删掉一份", id, first, file)
-		return
+		return fmt.Sprintf("R-F 失败：%s 同时出现在 %s 与 %s（跨文件重复）—— 并行会话各自认领同一条时会静默合并成一条看起来正常的登记，必须由人裁决归属后删掉一份", id, first, file)
 	}
 	reg.source[id] = file
+	return ""
 }
 
 // v2ParseCoverage 解析一个登记文件的小节与条目。
+//
+// 计数口径（2026-12-01 修正）：**只认行首的登记条目** —— `-`/`*`（可选 `[R]`/`[Q]`/`[T]`
+// 前缀），且 E-ID 必须在首个 `：`/`—` 之前。续行、正文、注释、代码块、路径一律不计。
+//
+// 为什么要改：旧口径「整行任意位置命中 E-ID 就算一次登记」，于是条目正文里写一句
+// `详见 reports/v2/E-V41-1/mutation.log` 就会被算成第二次登记 —— 门禁在惩罚**正确**
+// 的写法（写证据路径是被鼓励的），而把它删掉才能消红（单据：
+// tellurion-risk:docs/requests/core-repoguard-single-equity-source.md 第二条）。
 func v2ParseCoverage(text string) (products, tests []string, none bool, reason string) {
 	section := ""
 	var reasonLines []string
+	inFence := false
+	inComment := false
 	for _, raw := range strings.Split(text, "\n") {
 		line := strings.TrimSpace(raw)
+		// 代码块与 HTML 注释里的 E-ID 是示例/说明，不是登记。
+		if strings.HasPrefix(line, "```") {
+			inFence = !inFence
+			continue
+		}
+		if inFence {
+			continue
+		}
+		if inComment {
+			if strings.Contains(line, "-->") {
+				inComment = false
+			}
+			continue
+		}
+		if strings.HasPrefix(line, "<!--") {
+			inComment = !strings.Contains(line, "-->")
+			continue
+		}
 		if strings.HasPrefix(line, "#") {
 			section = v2SectionOf(line)
 			continue
@@ -266,26 +319,46 @@ func v2ParseCoverage(text string) (products, tests []string, none bool, reason s
 				none = true
 				continue
 			}
-			// `none` 之后：带 E-ID 的条目行仍按条目算（同一文件里 none 与 [R] 并存要能被抓住），
-			// 其余文字算理由（理由里会行内点名 E-ID，那不算条目）。
+			// `none` 之后与之前同一个口径：只有行首条目算登记，其余文字算理由。
+			//（理由里会行内点名 E-ID，那不算条目；同一文件里 none 与条目并存仍要能抓住。）
 			if none {
-				if (strings.HasPrefix(line, "-") || strings.HasPrefix(line, "*")) && v2EIDPattern.MatchString(line) {
-					products = append(products, v2EIDPattern.FindString(line))
+				if id := v2EntryEID(line); id != "" {
+					products = append(products, id)
 					continue
 				}
 				reasonLines = append(reasonLines, line)
 				continue
 			}
-			if id := v2EIDPattern.FindString(line); id != "" {
+			if id := v2EntryEID(line); id != "" {
 				products = append(products, id)
 			}
 		case v2SecTest:
-			if id := v2EIDPattern.FindString(line); id != "" {
+			if id := v2EntryEID(line); id != "" {
 				tests = append(tests, id)
 			}
 		}
 	}
 	return products, tests, none, strings.TrimSpace(strings.Join(reasonLines, "\n"))
+}
+
+// v2EntryEID 返回这一行登记条目的 E-ID；不是条目行返回 ""。
+//
+// 判定顺序不可颠倒：先要求行首是条目符号，再把「标题部分」（首个 `：`/`—` 之前）
+// 拿出来找独立 E-ID —— 这样「条目正文里引用路径」「pkg/risk:120-130」这类正文
+// 既不会命中，也不会因为晚于分隔符而漏掉真条目（条目总是把编号写在标题里）。
+func v2EntryEID(line string) string {
+	loc := v2EntryBulletPattern.FindStringIndex(line)
+	if loc == nil {
+		return ""
+	}
+	head := line[loc[1]:]
+	if i := strings.IndexAny(head, "：:—–"); i >= 0 {
+		head = head[:i]
+	}
+	if m := v2StandaloneEIDPattern.FindStringSubmatch(head); m != nil {
+		return m[1]
+	}
+	return ""
 }
 
 // v2CoverageSections 是登记文件认识的两种小节标题关键字。
@@ -665,6 +738,74 @@ func TestV2EvidenceNoneScope(t *testing.T) {
 		products, _, none, _ := v2ParseCoverage("## [R]/[Q] 登记项\n\nnone\n\n- `E-V17-2` — 矛盾登记\n")
 		if !none || len(products) != 1 || products[0] != "E-V17-2" {
 			t.Fatalf("none 之后的条目没被识别：none=%v products=%v", none, products)
+		}
+	})
+}
+
+// TestV2EvidenceParserCounting 钉住 v2ParseCoverage 的**登记计数口径**（2026-12-01 修正）。
+//
+// 用纯字符串夹具，不落盘、不碰真实登记文件：真实 COVERAGE.d 是门禁自己的输入，
+// 拿它当唯一证据等于让用例跟着文档走。正负两侧都要钉 ——
+// 「负例变红」说明门禁仍在惩罚正确写法（正文里写证据路径被算成重复登记），
+// 「正例变红」说明口径改宽之后真条目/重复登记被漏判，那是把门禁改坏了。
+func TestV2EvidenceParserCounting(t *testing.T) {
+	t.Run("正文里指向证据的路径不算登记", func(t *testing.T) {
+		doc := "## [R]/[Q] 登记项\n\n" +
+			"- `E-V36-1` — 熔断接管动作分级\n" +
+			"\n" +
+			"复开实测详见 `reports/v2/E-V36-1/mutation.log` 的「复开实测」节，对照 `docs/reports/E-V33-3.md`。\n"
+		products, _, _, _ := v2ParseCoverage(doc)
+		if got := strings.Join(products, ","); got != "E-V36-1" {
+			t.Fatalf("正文里的证据路径被算成登记了：products=%v（旧口径会把 reports/v2/E-V36-1/… 数成第二次登记，让 R-F 假红）", products)
+		}
+	})
+
+	t.Run("续行里的 E-ID 不算第二条登记", func(t *testing.T) {
+		doc := "## [T] 单测证据\n\n- `E-V17-1` — 账本模型\n  续行写证据目录 `reports/v2/E-V17-1/`：破坏验证留痕\n  再续一行引用 `E-V17-1`\n"
+		_, tests, _, _ := v2ParseCoverage(doc)
+		if len(tests) != 1 || tests[0] != "E-V17-1" {
+			t.Fatalf("续行被算成登记了：tests=%v", tests)
+		}
+	})
+
+	t.Run("注释与代码块里的 E-ID 不算登记", func(t *testing.T) {
+		doc := "## [R]/[Q] 登记项\n\n" +
+			"<!-- 注释里写 E-V36-1 不算登记 -->\n\n" +
+			"```\n- E-V36-1 — 代码块里的示例不算登记\n```\n"
+		products, _, _, _ := v2ParseCoverage(doc)
+		if len(products) != 0 {
+			t.Fatalf("注释/代码块被算成登记了：products=%v", products)
+		}
+	})
+
+	t.Run("none 理由里点名 E-ID 仍算理由", func(t *testing.T) {
+		doc := "## [R]/[Q] 登记项\n\n[R] none —— 本批无产物类验收，原因：E-V31-2 / E-V32-3 的验收物就是 `go test -run` 自身\n"
+		products, _, none, reason := v2ParseCoverage(doc)
+		if !none || len(products) != 0 {
+			t.Fatalf("none 的理由被算成登记了：none=%v products=%v", none, products)
+		}
+		if !strings.Contains(reason, "E-V31-2 / E-V32-3") {
+			t.Fatalf("理由文本没保留（R-C 要靠它判有没有写原因）：%q", reason)
+		}
+	})
+
+	t.Run("行首条目照常计（含 [R] 前缀与星号）", func(t *testing.T) {
+		doc := "## [R]/[Q] 登记项\n\n- [R] `E-V36-1` — 带前缀的条目\n* E-V36-2 — 星号条目\n"
+		products, _, _, _ := v2ParseCoverage(doc)
+		if got := strings.Join(products, ","); got != "E-V36-1,E-V36-2" {
+			t.Fatalf("行首条目漏计：products=%v", products)
+		}
+	})
+
+	t.Run("同一文件两条真条目计两条并报 R-F", func(t *testing.T) {
+		doc := "## [R]/[Q] 登记项\n\n- `E-V36-1` — 第一条\n- `E-V36-1` — 第二条\n"
+		products, _, _, _ := v2ParseCoverage(doc)
+		if len(products) != 2 {
+			t.Fatalf("两条真条目漏计：products=%v", products)
+		}
+		_, issues := v2MergeIssues([]v2CoverageFile{{name: "dup.md", text: doc}})
+		if len(issues) != 1 || !strings.Contains(issues[0], "同一个文件") {
+			t.Fatalf("同文件重复必须报且只报一条 R-F，实际：%v", issues)
 		}
 	})
 }
