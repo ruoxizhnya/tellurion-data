@@ -161,6 +161,15 @@ verified-by: 2026-12-01 `DATA-READ-SPEC-REGISTRY` 收口（读面形状声明化
 
 > `DATA-CI-GATES` 与 `DATA-ROUTE-COUNT-CLARIFY` 均已 ✅（2026-11-13），原文与施工记录在归档「2026-11-13 收口」节，索引见归档顶部检索表。
 
+### DATA-M0-UNIVERSE-SPEC · V3.0 M0 `UniverseSpec` owner 纵切（不可变版本账 + as_of 解析）[P0] ✅ 2026-12-06
+
+- **① 背景与依据**：`tellurion-docs:docs/design/v3-0-m0-implementation-design.md`（`f435309`）§2.2 / §3 / §4.2 / §7.2 / §9.1；ADR-053（Accepted，非亲签）判 `UniverseSpec` owner = data。M0 只做协议化研究最小切片，不做动态股票池、不建第二证据账、不做 M1–M4。
+- **② 落点**：`internal/schema/research.go`（`market.universe_specs` DDL：主键 `(universe_id, version)`、`content_hash` 唯一、`canonical TEXT`、三条库层 CHECK 钉死 `retrospective_replay` / `research_only` / `not_asserted`）；`internal/universe/{errors,spec,resolve}.go`（contracts/research 的**唯一适配层**：哨兵翻译 / canonical-hash 回环 / as_of 解析）；`internal/store/universe_specs.go`（只插不改的 PG 登记/读回 port）；`internal/httpapi/research_universe.go` + `server.go` 路由 + `policy.go` 档位（3 条内部研究面，业务 29→32 / 总数 31→34）；`cmd/dataservice/main.go`（接线）；`internal/universe/testdata/universe_50.json`（50 票夹具：20 退市 + 30 存续，逐票 reason/source/listed/delisted）；文档 `api-schema.md` §1/§1.3/§2、`db-schema.md` §1.9/§9.1、`dataflow.md` §2。
+- **③ 判据**：`internal/universe` 的 `TestFixture50_RegistersRetrospectiveResearchOnly`（夹具口径 + 20/30 拆分 + 回环）/ `TestUniverseSpecHashMismatch`（破坏验证 1：改字节不换 hash ⇒ `hash_mismatch`）/ `TestUniverseSpecUnknownField`（点名字段）/ `TestUniverseSpecUnknownEnum`（`pit_certified` 拒）/ `TestUniverseSpecVersionRejected` / `TestDecodeIntegrity` / `TestUniverseResolutionRetrospectiveNotPIT`（恒 `pit_eligible=false`）/ `TestDelistedMembership`（退市日当天在市、次日剔除）/ `TestMissingListingDataUnavailable`（缺 listing ⇒ 50 票全 `unavailable`、`symbols` 空、`incomplete`）；HTTP `TestResearchUniverseRegisterAndRead`（201/200 幂等/404）/ `TestResearchUniverseHashMismatch` / `TestResearchUniverseUnknownField` / `TestResearchUniverseResolve`（退市边界）/ `TestResearchUniverseResolveMissingListing` / `TestResearchUniverseResolveBadAsOf` / `TestResearchUniverseFailClosedWhenUnwired`（503）；真库 `TestUniverseSpecStore_PG_RestartRead`（新连接池重启可读）/ `_PG_Immutable`（同身份异内容 409）/ `_PG_HashConflict`（同 hash 异身份 409）/ `_PG_ChecksRejectFakePIT`（绕过 Go 直接 INSERT 伪造声明被库拒）；`TestRouteTableEqualsServedPolicy` 34 条逐条点名。
+- **④ 裁决/口径**：canonical 与 hash **只在 contracts/research 实现**，`content_hash` 不进 canonical、读回逐字节对拍（不符 ⇒ 500 `universe_integrity`）；登记即冻结、无 UPDATE，修订只能新版本；显式 symbols **不是**历史 Universe PIT 合格，bar 读取仍走 `ReadBarsAsOf`；缺 listing 数据给**不可判**（200 `incomplete` + 逐票 `unavailable`，不入选、不默认放行）；退市后不得伪造成交；`unavailable`（数据不可判，本端点 200）与 `environment_failed`（依赖故障口径）分属两层。
+- **⑤ 证据**：`go build ./... && go vet ./... && go test ./...` 在 contracts **真实发布 tag `v0.25.0`** 下全绿（不再用本地 `go.work` / `replace`）；真库腿在 `tellurion_data_test` 上跑过 `TestUniverseSpecStore_PG_*` 全绿；破坏验证真做：改字节不换 hash 红、`pit_certified` 红、退市次日仍入选红、缺 listing 默认放行红，逐字节还原后复绿。依赖版本：contracts `v0.25.0`（`research/` 包随该 tag 发布）。
+- **⑥ 边界与残留 / 不做的后果**：`ResearchSpec` / `LabelSpec` / `ResearchProtocol` 归 orchestration / analytics，本仓不复制、不建第二证据账；不做动态全市场股票池、不做标签生成 / 训练 / WFA 计数（那些是 M1+）。若不做：orchestration / agent 拿不到可寻址、可校验的票池身份，50 票重放只能靠「口头约定名单」，也就无法证明两次重放用的是同一份 Universe。
+
 ## 二、跨仓指针（不在本仓，勿双写）
 
 | 事项 | 去哪 |

@@ -15,7 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestRouteTableEqualsServedPolicy 是本仓的鉴权守卫：实际注册的 31 条路由与
+// TestRouteTableEqualsServedPolicy 是本仓的鉴权守卫：实际注册的 34 条路由与
 // servedPolicy 必须双向一一对应。漏登策略 / 表里写了不存在的路由都会红。
 func TestRouteTableEqualsServedPolicy(t *testing.T) {
 	srv := New(nil)
@@ -46,6 +46,8 @@ func TestRouteTableEqualsServedPolicy(t *testing.T) {
 		"GET /declared/{data_type}",
 		"GET /healthz",
 		"GET /index/{code}/constituents",
+		// V3 M0 UniverseSpec owner（2026-12-06）：只读读回面。
+		"GET /internal/research/universes/{id}/{version}",
 		"GET /ohlcv/{symbol}",
 		"GET /readyz",
 		"GET /stocks",
@@ -58,6 +60,9 @@ func TestRouteTableEqualsServedPolicy(t *testing.T) {
 		"POST /api/sync/schedules/{id}/toggle",
 		"POST /api/v1/ohlcv/bulk",
 		"POST /ingest/points",
+		// V3 M0 UniverseSpec owner（2026-12-06）：内部登记写面 + 只读解析面。
+		"POST /internal/research/universes",
+		"POST /internal/research/universes/{id}/{version}/resolve",
 		"PUT /api/sync/schedules/{id}",
 	}
 	got := append([]string(nil), routes...)

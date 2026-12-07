@@ -302,6 +302,14 @@ func build(authOption httpapi.Option) (*httpapi.Server, func(), error) {
 		pool.Close()
 		return nil, nil, err
 	}
+	// V3 M0 UniverseSpec owner：不可变登记面 + 解析用的上市窗口读面。
+	// 登记面必须带写事务；窗口读面复用只读 `st`（两者都指向同一个池）。
+	universeSpecs, err := store.NewUniverseSpecStore(store.PoolWriteDB(pool), store.PoolQuerier(pool), opts)
+	if err != nil {
+		stopRetry()
+		pool.Close()
+		return nil, nil, err
+	}
 	identities, closeIdentities, err := buildIdentityRegistry()
 	if err != nil {
 		stopRetry()
@@ -469,6 +477,8 @@ func build(authOption httpapi.Option) (*httpapi.Server, func(), error) {
 		}),
 		httpapi.WithReadiness(readinessCheck(pool)),
 		httpapi.WithAvailability(schemaReady.Load),
+		// V3 M0 UniverseSpec owner：登记（内部写）+ as_of 解析（只读窗口）。
+		httpapi.WithUniverseSpecs(universeSpecs, st),
 	)
 	// 停机顺序（cleanup）：先停领取（cancel jobCtx），再等 worker 把在途作业
 	// 交还（`ReleaseJob`：预算未用尽回 pending 供重领，用尽判 failed），

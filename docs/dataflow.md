@@ -1,7 +1,7 @@
 ---
 status: active
-last-verified: 2026-11-30
-verified-by: 2026-11-30 as-built 对账：订正 `/api/factors/:name` 的跨仓边——core 是 410 退役壳（ADR-041），不再转发本仓；本仓无 `/factors/:name`。此前：2026-11-30 `DATA-V2-DATASET-HASH-PARITY`（§2「dataset 身份对拍」，路线 B）与 `DATA-V2-RESOLVE-AUTH`（空版本 ⇒ 200 + 空串）；此前：2026-11-30 v2 施工收口——新增 §2「数据版本 `data_version`」（批次坐标 + 内容指纹，四点用例）与「只读研究快照导出」（PIT / 不可变 `export_id` / 未引用 7 天清理 / 无对象存储时流式零落盘），不变量 12–13；此前：2026-11-30 文档复核（新增 v2 目标指针 / 目标增量节与本次治理修复；仅文档复核，未重验代码现状）；更早：代码-文档对齐审计 —— 传输/调度归属按 `a96d836` 后代码订正；作业层链路与 `/api/sync/*` 实际接线核对
+last-verified: 2026-12-06
+verified-by: 2026-12-06 V3.0 M0 `UniverseSpec` owner 落地：新增 §2「UniverseSpec 登记与 as_of 解析」（不可变登记账 / hash 派生值逐字节回环 / 显式名单非 PIT / 缺 listing 不可判 / 退市闭区间；50 票夹具 20 退市 + 30 存续）；此前：2026-11-30 as-built 对账：订正 `/api/factors/:name` 的跨仓边——core 是 410 退役壳（ADR-041），不再转发本仓；本仓无 `/factors/:name`。此前：2026-11-30 `DATA-V2-DATASET-HASH-PARITY`（§2「dataset 身份对拍」，路线 B）与 `DATA-V2-RESOLVE-AUTH`（空版本 ⇒ 200 + 空串）；此前：2026-11-30 v2 施工收口——新增 §2「数据版本 `data_version`」（批次坐标 + 内容指纹，四点用例）与「只读研究快照导出」（PIT / 不可变 `export_id` / 未引用 7 天清理 / 无对象存储时流式零落盘），不变量 12–13；此前：2026-11-30 文档复核（新增 v2 目标指针 / 目标增量节与本次治理修复；仅文档复核，未重验代码现状）；更早：代码-文档对齐审计 —— 传输/调度归属按 `a96d836` 后代码订正；作业层链路与 `/api/sync/*` 实际接线核对
 ---
 
 # Dataflow — tellurion-data
@@ -187,6 +187,45 @@ RegisteredSnapshot {
 > **复用判据（给报表 / agent / 校准）**：缓存或落库复用一段行情，key 必须是 `dataset_snapshot_hash`；复用前先查身份面 —— 404 或 `data_version_registered=false` ⇒ 不得复用、不得声称重放一致。行情本体仍走 `/datasets/resolve` + `/datasets/{hash}`（本仓不另开逐 bar 读面，实时性由 `as_of` 表达）。
 >
 > 用例：`TestMemoryIdentityRegistry`（幂等 / 拒绝覆盖 / 缺 hash 与缺版本）、`TestFileIdentityRegistrySurvivesRestart`（重启可查、重复登记不追加行、冲突零写入）、`TestFileIdentityRegistryRejectsCorruptedIndex`（坏行 / 自相矛盾即拒起）、`TestResolve_RegistersSnapshotIdentity` / `TestResolve_IdentityIsHistoricalFactAfterContentChange`（内容变 ⇒ 新 hash，旧 hash 登记仍是旧版本）、`TestDatasetIdentityReadFace` / `TestDatasetIdentityNotRegistered` / `TestDatasetIdentitySurvivesRestart`（HTTP 面 200/404/逐字节一致）。
+
+### UniverseSpec 登记与 as_of 解析（V3.0 M0，2026-12-06）
+
+**位置**：本仓是 `UniverseSpec` 的 owner。`ResearchSpec` / `LabelSpec` / `ResearchProtocol` 分别归
+orchestration / analytics；本仓**不建第二证据账**、不复制 `run.run_evidence`、不做全市场动态股票池。
+
+```
+POST /internal/research/universes                    # 登记（严格解码 → 契约校验 → canonical/hash 重算 → 只插不改）
+GET  /internal/research/universes/{id}/{version}      # 读回（重算 canonical/hash 并逐字节对拍）
+POST /internal/research/universes/{id}/{version}/resolve   # 按 as_of 解析成员（只读）
+```
+
+**链路**：`internal/universe`（适配 contracts/research：哨兵翻译 + 登记行绑定 + 解析）→
+`store.UniverseSpecStore`（`market.universe_specs` 不可变登记账）→ `internal/httpapi/research_universe.go`
+（参数 / 状态码 / JSON）。canonical 与 hash **只在 contracts/research 实现**；本仓不手写第二份编码。
+
+**四条硬规则**：
+
+1. **登记即冻结**：无 UPDATE，同 `(id, version)` 异内容 409 `universe_immutable`；修订 = 新版本，旧版本永久可读。
+2. **hash 是派生值**：`content_hash` 不进 canonical；服务端重算并逐字节比对库内 canonical，不符即 500
+   `universe_integrity`（编码漂移会让同一份内容得到两个 hash）。
+3. **显式名单不是 PIT 合格**：解析恒回 `pit_assertion=not_asserted` / `pit_eligible=false`；
+   bar 读取仍走 `store.ReadBarsAsOf` 的 `visible_at` 闸门（ADR-049)。
+4. **缺 listing 数据与退市边界**：逐票必须对上 `market.stocks` 的 `list_date` / `delist_date`；
+   缺行 / 上市日 `NULL` / 与 spec 不一致 ⇒ `unavailable` + 整体 `status=incomplete`（200，但不入选）；
+   `as_of = delisted_on` 当天仍在市，次日标 `delisted` 且不入选（退市后不得伪造成交）。
+
+**50 票研究夹具**（`internal/universe/testdata/universe_50.json`）：20 只退市 + 30 只存续，
+逐票 `inclusion_reason` / `source_ref` / `listed_on` / `delisted_on`，
+`registration_mode=retrospective_replay`、`evidence_eligibility=research_only`、`pit_assertion=not_asserted`。
+它是 `E-V44-2` 的**事后**协议化重放夹具：不得声称事前预注册、全市场代表性或 champion 晋级资格。
+
+> **用例**：`internal/universe` 的 `TestFixture50_RegistersRetrospectiveResearchOnly` /
+> `TestUniverseSpecHashMismatch` / `TestUniverseSpecUnknownField` / `TestDelistedMembership` /
+> `TestMissingListingDataUnavailable` / `TestMarketWindowMismatchUnavailable`；
+> `internal/httpapi` 的 `TestResearchUniverseRegisterAndRead` / `TestResearchUniverseHashMismatch` /
+> `TestResearchUniverseResolve` / `TestResearchUniverseResolveMissingListing` /
+> `TestResearchUniverseFailClosedWhenUnwired`；真库腿 `TestUniverseSpecStore_PG_RestartRead` /
+> `_Immutable` / `_HashConflict` / `_ChecksRejectFakePIT`。
 
 ## 3. 失败模式（每一处 fail-closed 都要能指名）
 

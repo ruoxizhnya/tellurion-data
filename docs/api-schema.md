@@ -1,7 +1,7 @@
 ---
 status: active
-last-verified: 2026-12-01
-verified-by: 2026-12-01 `DATA-V2-DATASET-IDENTITY-READ` 收口——新增 `GET /datasets/{hash}/identity`（业务 28→29、总数 30→31，`TestRouteTableEqualsServedPolicy` 逐条点名 31）、错误码 `dataset_identity_not_registered`、`TestAllDataRoutesFailClosedWhenDependencyUnavailable` 覆盖 29 条业务路由的 503 形态；此前：2026-11-30 `DATA-V2-DATASET-HASH-PARITY`（路线 B：resolve 回显的 `adjustment_basis` / `calendar_hash` 即身份分量 + 对拍用例）与 `DATA-V2-RESOLVE-AUTH`（未登记 200 + 空串；401 稳定码 `unauthenticated`）；此前：2026-11-30 `DATA-V2-READONLY-SNAPSHOT-EXPORT` 收口——新增 `GET /datasets/{hash}/export`（业务 27→28、总数 29→30，`TestRouteTableEqualsServedPolicy` 逐条点名 30）、两个错误码 `export_pit_violation` / `export_conflict`、`TestAllDataRoutesFailClosedWhenDependencyUnavailable` 覆盖 28 条业务路由的 503 形态；此前：代码-文档对齐审计 —— 29 条路由（27 业务 + 2 探针）逐条核对（2026-11-12 补证据归档面 3 条：`POST /api/ingest/raw`、`GET /api/evidence[/{content_hash}]`；同日 `X-PROBE-NAMING` 增 `/healthz` 规范名、`/health` 改过渡弃用别名，并于当日收尾**摘除别名**〔core 消费者清零 + core e2e 复验通过〕，路由总数 29→28；其后 `DATA-LISTING-WINDOWS` 落 `GET /api/v1/stocks/listing-windows`，2026-11-13 `DATA-ROUTE-COUNT-CLARIFY` 实测回 29 并统一计数口径，见 §1.1）；传输/调度归属与哨兵坐标按 `a96d836`（2026-11-08）后的代码订正；G1/G2/G4 真库腿状态与归档台账对齐；2026-11-12 `X-LOW-CLEANUP` 登记「分页口径不一致」后，同日 `DATA-PAGINATION-ALIGN` 收口：`/api/sync/jobs` 补 `offset` 与 `limit`/`offset` 回显，坏值一律 400 分表，`ORDER BY created_at DESC, id DESC`，真 PG 分页不重不漏实证
+last-verified: 2026-12-06
+verified-by: 2026-12-06 V3.0 M0 `UniverseSpec` owner 收口——新增 3 条内部研究面（`POST /internal/research/universes` 登记、`GET .../{id}/{version}` 读回、`POST .../resolve` 按 `as_of` 解析；业务 29→32、总数 31→34），新增错误码族 `unknown_field` / `unknown_enum` / `unknown_version` / `hash_mismatch` / `invalid_spec` / `invalid_as_of` / `as_of_out_of_range` / `universe_not_found` / `universe_immutable` / `hash_conflict` / `universe_integrity`；resolve 恒回 `retrospective_replay / research_only / pit_assertion=not_asserted / pit_eligible=false`，缺 listing 数据 ⇒ `status=incomplete` + 逐票 `unavailable`（200），不默认放行；此前：2026-12-01 `DATA-V2-DATASET-IDENTITY-READ` 收口——新增 `GET /datasets/{hash}/identity`（业务 28→29、总数 30→31，`TestRouteTableEqualsServedPolicy` 逐条点名 31）、错误码 `dataset_identity_not_registered`、`TestAllDataRoutesFailClosedWhenDependencyUnavailable` 覆盖 29 条业务路由的 503 形态；此前：2026-11-30 `DATA-V2-DATASET-HASH-PARITY`（路线 B：resolve 回显的 `adjustment_basis` / `calendar_hash` 即身份分量 + 对拍用例）与 `DATA-V2-RESOLVE-AUTH`（未登记 200 + 空串；401 稳定码 `unauthenticated`）；此前：2026-11-30 `DATA-V2-READONLY-SNAPSHOT-EXPORT` 收口——新增 `GET /datasets/{hash}/export`（业务 27→28、总数 29→30，`TestRouteTableEqualsServedPolicy` 逐条点名 30）、两个错误码 `export_pit_violation` / `export_conflict`、`TestAllDataRoutesFailClosedWhenDependencyUnavailable` 覆盖 28 条业务路由的 503 形态；此前：代码-文档对齐审计 —— 29 条路由（27 业务 + 2 探针）逐条核对（2026-11-12 补证据归档面 3 条：`POST /api/ingest/raw`、`GET /api/evidence[/{content_hash}]`；同日 `X-PROBE-NAMING` 增 `/healthz` 规范名、`/health` 改过渡弃用别名，并于当日收尾**摘除别名**〔core 消费者清零 + core e2e 复验通过〕，路由总数 29→28；其后 `DATA-LISTING-WINDOWS` 落 `GET /api/v1/stocks/listing-windows`，2026-11-13 `DATA-ROUTE-COUNT-CLARIFY` 实测回 29 并统一计数口径，见 §1.1）；传输/调度归属与哨兵坐标按 `a96d836`（2026-11-08）后的代码订正；G1/G2/G4 真库腿状态与归档台账对齐；2026-11-12 `X-LOW-CLEANUP` 登记「分页口径不一致」后，同日 `DATA-PAGINATION-ALIGN` 收口：`/api/sync/jobs` 补 `offset` 与 `limit`/`offset` 回显，坏值一律 400 分表，`ORDER BY created_at DESC, id DESC`，真 PG 分页不重不漏实证
 ---
 
 # API Schema — tellurion-data
@@ -46,6 +46,9 @@ verified-by: 2026-12-01 `DATA-V2-DATASET-IDENTITY-READ` 收口——新增 `GET 
 | GET | `/api/v1/stocks/{symbol}` | **G3 只读兼容**：单只股票 ⇒ `{stock: Stock}`；无该票 404 `not_found` |
 | GET | `/api/v1/stocks/listing-windows[?trade_date=YYYY-MM-DD]` | **G3 只读兼容（2026-11-12，台账 `CORE-LISTING-SEED-UNWIRED`）**：上市/退市窗口 ⇒ `{as_of, trade_date, count, windows:{symbol:{list_date, delist_date, delisted, status}}}`。不带 `trade_date` = 全市场（**含已退市票**，供 core `SetListingWindows` 一次注入）；带 `trade_date` = 只返回当日仍在市的票（`list_date <= trade_date <= delist_date`，退市日当天仍算在市）。日期一律 `YYYY-MM-DD`，`list_date:null` = 上市日未知（不做左端过滤），`delist_date:null` = 尚未退市。`trade_date` 也接受 `YYYYMMDD`，其它格式 400 `invalid_parameter` |
 | POST | `/api/v1/ohlcv/bulk` | **G3 只读兼容**（只读 POST，请求体只承载查询参数）：批量日线 ⇒ `{results:[{symbol,ohlcv,error?}]}`；逐票错误不整体失败 |
+| POST | `/internal/research/universes` | **V3 M0 研究登记面（内部写）**：`{UniverseSpec}`（contracts/research 形状，含 `content_hash`）⇒ 严格解码 + 契约校验 + canonical/hash 重算；201 新建 / 200 幂等命中 / 409 不可变或 hash 冲突 / 400 形状或 hash 不符。详见 §1.3 |
+| GET | `/internal/research/universes/{id}/{version}` | **V3 M0 研究读回**：按 `(universe_id, version)` 读回已登记 spec ⇒ `{universe_id, version, content_hash, canonical, registration_mode, evidence_eligibility, pit_assertion, created_at}`；读面重算 canonical/hash，库内不一致 ⇒ 500 `universe_integrity`；不存在 ⇒ 404 `universe_not_found`。详见 §1.3 |
+| POST | `/internal/research/universes/{id}/{version}/resolve` | **V3 M0 研究解析（只读 POST）**：`{"as_of":"YYYY-MM-DD"}` ⇒ `{universe_id, version, content_hash, as_of, effective_start, effective_end, membership_rule, pit_assertion, pit_eligible, registration_mode, evidence_eligibility, status, symbols[], members[], unavailable_count}`。显式 symbols 永不置 PIT 合格；缺 listing 数据 ⇒ 200 `status=incomplete` + 逐票 `unavailable`（不是 4xx、不是空票池成功）。详见 §1.3 |
 | POST | `/api/sync/jobs` | **作业层**：`{job_type, params, max_retries?}` ⇒ 202 `{job}`；`job_type` = data_type，或参考数据保留字面值 `stocks` / `trading_calendar` / `index_constituents` / `index_constituents_history` / `fundamentals` / `daily_basic`；点位管线用 `FetchRequestFromParams` 的同一套解析（symbols / 日期 / inverted window 校验），`index_constituents` 只要求 `index_code`（`start_date/end_date` 缺省为 `Now` 往前 120 天），`index_constituents_history` 要求 `index_code` + `start_date` + `end_date` 全给。**点位作业必须显式给范围**：`symbols` 非空，或 `start_date` / `end_date` 至少一个；空 `params`（`{}`）不解释成「全市场 + 适配器默认窗口」，直接 400 `invalid_parameter`（2026-11-12：此前空参数会跑出 0 行并记 succeeded，库里留下 0/0 假成功） |
 | GET | `/api/sync/jobs[?status=&job_type=&limit=&offset=]` | **作业层**：`{jobs:[Job], limit, offset}`（倒序 `created_at DESC, id DESC`；`limit` 缺省 50 / 上限 200，`offset` 缺省 0；坏值 400 `invalid_parameter`，见下方分页表；`status` ∈ pending/running/succeeded/failed/cancelled） |
 | GET | `/api/sync/jobs/{id}` | **作业层**：单条作业；不存在 404 `job_not_found` |
@@ -129,8 +132,8 @@ verified-by: 2026-12-01 `DATA-V2-DATASET-IDENTITY-READ` 收口——新增 `GET 
 > - **本仓实际路由**（`servedPolicy`）：`GET /healthz`、`GET /readyz` = Public；`GET /datasets/resolve`、`GET /datasets/{hash}`、`GET /datasets/{hash}/export`、`GET /datasets/{hash}/identity` = `service`（裁-17）+ viewer / trader / admin；**`POST /ingest/points` = 只 `service` + `admin`**。写面不放 `viewer`/`trader`，也不 Public：读档位与写档位混在同一档里，将来给写面收紧就说不清是谁在什么时候为什么放开的。`admin` 之所以必须在：core 的 `pkg/auth` 角色集今天仍是 {viewer, trader, admin}，`service` 要能签发是 QT-71 的活——不开 `admin` 这条腿今天就不可用（代价与订正条件见 ADR-0006「代价」节）。**G3（2026-11-10）**：5 条只读兼容 GET = `service` + viewer / trader / admin；`POST /api/v1/ohlcv/bulk` = any-authenticated（只读 POST，沿用 REV-17 口径，匿名仍拒）。**X1c 作业层（2026-11-10）**：`GET /api/sync/jobs`、`GET /api/sync/jobs/{id}`、`GET /api/sync/schedules` = `service` + viewer / trader / admin；`POST /api/sync/jobs`、`{id}/cancel`、`{id}/retry`、`schedules/{id}/run` = trader | admin；`POST /api/sync/schedules`、`PUT`、`DELETE`、`{id}/toggle` = admin（沿用 REV-17「排程管理 admin、其余变更 trader」的档位，迁移不重拍）。
 > - **REV-17 逐条移植**（`legacyREV17`）：旧 `core:cmd/data` 的 28 条策略（排程管理 admin / 其余变更 trader / `POST /screen` 与 `POST /api/v1/ohlcv/bulk` any-authenticated）已逐条搬入本仓；**`POST /api/v1/ohlcv/bulk` 已于 G3（2026-11-10）落地并移入 `servedPolicy`；8 条作业/排程策略已于 X1c（2026-11-10）落地并移入 `servedPolicy`（`{id}` 形状、角色结论不变）；`POST /api/ingest/raw` 已于 2026-11-12 随证据归档面落地并移入 `servedPolicy`（角色仍为 `trader|admin`）；**因子同步/派生 4 条已于 2026-11-12 按归属裁决退役删除**（`POST /sync/factors/:factor_name`、`POST /sync/factors/all`、`POST /api/sync/factor-attribution/:factor_name`、`POST /api/sync/factor-ic/:factor_name`）⇒ `legacyREV17` 余 14 条**。core `cmd/data` 已于 `a96d836`（2026-11-08）删除，这 14 条今天**没有任何进程提供服务**；保留这张表是为了端点迁入时「同一路由、同一角色」不再重新拍板。守卫 `TestLegacyREV17PolicyIsVerbatim` + `TestLegacyREV17DecisionsMatchOldService` 钉住档位与结论，且禁止同一路由同时出现在两张表；`TestFactorSyncPolicyIsRetired` 钉住退役的四条不许回流（策略表无条目 + 实际路由 404）。
 > - **factors 同步面已退役（2026-11-12）**：因子定义与因子值归 **core 按需求值**（ADR-037：消费点实时求值，data 只提供原始行情/参考数据），`data-service` **不提供** `/sync/factors*`、`/api/sync/factor-attribution*`、`/api/sync/factor-ic*` 任何写面；这些路径今天打过来是 404。core 侧因子缓存缺数据时应触发 core 自己的求值，而不要再提示调用 data 的 `sync/factors/all`（该路径不存在）。
-> - **路由计数口径（2026-12-01，`DATA-V2-DATASET-IDENTITY-READ` 后订正）**：`Server.routes()` 实际注册 **31** 条 = **业务 29 条 + 探针 2 条**（`GET /healthz`、`GET /readyz`），二者是同一张表、同一次注册。文档凡说「路由总数」一律指 31，凡说「业务路由」一律指 29，不再混用。31 的构成：探针 2 + 数据集 `/datasets/resolve` `/datasets/{hash}` `/datasets/{hash}/export` `/datasets/{hash}/identity` 4 + 写面 `POST /ingest/points` 1 + 证据归档面 3 + G3 只读兼容面 7 + 作业层 8 + 排程 6。历史：摘除 `/health` 别名后 29→28（2026-11-12）；`DATA-LISTING-WINDOWS` 落 `GET /api/v1/stocks/listing-windows` 后 28→29（2026-11-13）；v2 只读快照导出落 `GET /datasets/{hash}/export` 后 29→30（2026-11-30）；快照身份面落 `GET /datasets/{hash}/identity` 后 30→31（2026-12-01）。核对方法：直接数 `internal/httpapi/server.go` 的 `routes()` 表项，不引外部计数脚本。
-> - 守卫：`TestRouteTableEqualsServedPolicy`（路由表 ≡ 实际策略表，**逐条点名 31 条**）；`TestAllDataRoutesFailClosedWhenDependencyUnavailable`（依赖不可用时 29 条业务路由全 503 `dependency_unavailable`，探针除外）；`TestHealthAliasIsRemoved`（`/health` 必须 404，不得以别名身份回来）；`TestServedPolicyWriteRouteRolesAreNarrow`（写面档位只有 service+admin，不 Public、不 any-authenticated）；`TestServedPolicyLegacyReadRoutes`（G3 五条档位 + bulk 不再属 legacy）；`TestIngestPointsAuthTiers`（service/admin 过闸到业务 503，viewer/trader/未知角色 403，无凭证 401）；`TestAuthWireThreeStates`（health 公开 / 无凭证 401 / viewer 可读 / 闸未装配 503）；`TestServedPolicyServiceRole`（service 过闸到 handler、未列角色仍 403、health 仍 Public）；作业层 HTTP 行为由 `internal/httpapi/sync_test.go` 覆盖（202/400/404/409/500/503、空数组、坏 cron、`run` 立即入队、retry/delete/toggle）；证据归档面由 `internal/httpapi/evidence_test.go` 覆盖（201/400/404/503、脱敏先于哈希、分页上限）；快照导出由 `internal/httpapi/export_test.go` 与 `internal/serving/export_test.go` 覆盖（PIT 未来行 500、幂等逐字节一致、未登记版本标注、7 天清理）；快照身份面由 `internal/httpapi/dataset_identity_test.go` 与 `internal/serving/identity_registry_test.go` 覆盖（200 形状 / 404 稳定码 / 重启后逐字节一致 / 登记冲突零写入）。
+> - **路由计数口径（2026-12-06，V3.0 M0 `UniverseSpec` 后订正）**：`Server.routes()` 实际注册 **34** 条 = **业务 32 条 + 探针 2 条**（`GET /healthz`、`GET /readyz`），二者是同一张表、同一次注册。文档凡说「路由总数」一律指 34，凡说「业务路由」一律指 32，不再混用。34 的构成：探针 2 + 数据集 `/datasets/resolve` `/datasets/{hash}` `/datasets/{hash}/export` `/datasets/{hash}/identity` 4 + 写面 `POST /ingest/points` 1 + 证据归档面 3 + G3 只读兼容面 7 + 作业层 8 + 排程 6 + V3.0 M0 研究面 3。历史：摘除 `/health` 别名后 29→28（2026-11-12）；`DATA-LISTING-WINDOWS` 落 `GET /api/v1/stocks/listing-windows` 后 28→29（2026-11-13）；v2 只读快照导出落 `GET /datasets/{hash}/export` 后 29→30（2026-11-30）；快照身份面落 `GET /datasets/{hash}/identity` 后 30→31（2026-12-01）；V3.0 M0 `UniverseSpec` 落 3 条内部研究面后 31→34（2026-12-06）。核对方法：直接数 `internal/httpapi/server.go` 的 `routes()` 表项，不引外部计数脚本。
+> - 守卫：`TestRouteTableEqualsServedPolicy`（路由表 ≡ 实际策略表，**逐条点名 34 条**）；`TestAllDataRoutesFailClosedWhenDependencyUnavailable`（依赖不可用时 32 条业务路由全 503 `dependency_unavailable`，探针除外）；`TestHealthAliasIsRemoved`（`/health` 必须 404，不得以别名身份回来）；`TestServedPolicyWriteRouteRolesAreNarrow`（写面档位只有 service+admin，不 Public、不 any-authenticated）；`TestServedPolicyLegacyReadRoutes`（G3 五条档位 + bulk 不再属 legacy）；`TestIngestPointsAuthTiers`（service/admin 过闸到业务 503，viewer/trader/未知角色 403，无凭证 401）；`TestAuthWireThreeStates`（health 公开 / 无凭证 401 / viewer 可读 / 闸未装配 503）；`TestServedPolicyServiceRole`（service 过闸到 handler、未列角色仍 403、health 仍 Public）；作业层 HTTP 行为由 `internal/httpapi/sync_test.go` 覆盖（202/400/404/409/500/503、空数组、坏 cron、`run` 立即入队、retry/delete/toggle）；证据归档面由 `internal/httpapi/evidence_test.go` 覆盖（201/400/404/503、脱敏先于哈希、分页上限）；快照导出由 `internal/httpapi/export_test.go` 与 `internal/serving/export_test.go` 覆盖（PIT 未来行 500、幂等逐字节一致、未登记版本标注、7 天清理）；快照身份面由 `internal/httpapi/dataset_identity_test.go` 与 `internal/serving/identity_registry_test.go` 覆盖（200 形状 / 404 稳定码 / 重启后逐字节一致 / 登记冲突零写入）；V3.0 M0 研究面由 `internal/httpapi/research_universe_test.go` 与 `internal/universe/universe_test.go` 覆盖（登记 201/幂等 200 / hash 不符 400 / 未知字段 400 / 读回 / 解析研究口径 / 退市边界 / 缺 listing 不可判 / 未接线 503）。
 > - **跨仓前置**：core `proxyRequest` 已转发入站 `Authorization`（2026-10-25）；`POST /api/v1/ohlcv/bulk` 经 core 代理不再 401。**写端点调用方**：2026-11-08 起 core 已无投点作业（`INGEST_WRITE_*` 随之删除）；作业层 worker 在本仓进程内直接走 `assembly.Pipeline` → `store.BulkInsert`，不经 HTTP 投点。
 
 ### 1.1 服务探针与请求治理（G1，2026-11-07）—— ✅ 代码已落，真实 PG 腿当晚已跑
@@ -217,6 +220,55 @@ httpapi: route="GET /datasets/resolve" status=200 dur_ms=3.412318
 - 聚合命令（PowerShell 5）与真实输出见 `docs/runbook.md` §2。
 - 故障时先看 `/readyz` 的 `error`，再按 §5 的排查顺序定位；**没有指标面板可看，这是有意的**。
 
+### 1.3 V3.0 M0 研究登记面（`UniverseSpec` owner，2026-12-06）
+
+> 设计真相源：`tellurion-docs:docs/design/v3-0-m0-implementation-design.md`（`f435309`）§2.2 / §3 / §7.2。
+> 本仓**只做 data owner 的 UniverseSpec**；`ResearchSpec` / `LabelSpec` / `ResearchProtocol` 分别归
+> orchestration / analytics，本仓不复制、不建第二证据账，也不建通用研究平台。
+
+**形状唯一来源是 contracts/research**。`internal/universe` 只做适配：把契约哨兵翻译成本仓分诊哨兵、
+把登记行与 canonical 绑定。本仓**不持有** `UniverseSpec` 镜像类型——镜像一旦漂移，hash 会「自洽」但形状已坏。
+
+**canonical 与 hash（设计 §3）**：`content_hash = lower_hex(sha256(domain_tag + "\n" + canonical_bytes))`，
+域标签 `tellurion.research.universe_spec/v1`。canonical 是**固定字段序、无空白**的 JSON：
+`content_hash` 不在其中（它是 canonical 的派生值，不是被编码的字段）；`symbols` 升序去重、`members` 按
+`symbol` 升序；日期只 `YYYY-MM-DD`。读回时本仓把登记 hash 补回 JSON 字段交给契约的唯一 `Parse`，
+并要求重算的 canonical 与库内字节**逐字节相等**（编码漂移 ⇒ 500 `universe_integrity`）。
+
+**登记幂等与不可变**（`store.UniverseSpecStore`）：
+
+| 输入 | 结果 |
+|---|---|
+| 首次登记 | 201 `{..., "created": true}` |
+| 同 `(id, version)` 同 `content_hash` 重投 | 200 `{..., "created": false}`，保留首次 `created_at` |
+| 同 `(id, version)` 异内容 | 409 `universe_immutable`；旧版本永久可读，不覆盖 |
+| 同 `content_hash` 异身份 | 409 `hash_conflict`；同字节不得用两个名字冒充两份票池 |
+| `content_hash` 缺失 / 形状不合法 / 与重算值不符 | 400 `hash_mismatch`（服务端**不补**派生值） |
+| 未知字段 / 尾部多余内容 | 400 `unknown_field`（点名字段） |
+| 枚举不在 M0 冻结词表（`membership_rule` / `pit_assertion` / `registration_mode` / `evidence_eligibility`） | 400 `unknown_enum` |
+| `version` 不是 `v1` | 400 `unknown_version` |
+| 其余形状不自洽（日期倒序 / members 与 symbols 不是同一集合 / 缺规则文本等） | 400 `invalid_spec` |
+
+**解析（`POST .../resolve`，只读 POST）**：
+
+- 请求体只接受 `{"as_of":"YYYY-MM-DD"}`；零填充日期之外的形状（如 `2025-1-2`）⇒ 400 `invalid_as_of`；
+  `as_of` 落在 spec 生效区间外 ⇒ 400 `as_of_out_of_range`（不猜最近版本）。
+- 响应**恒带** `registration_mode=retrospective_replay`、`evidence_eligibility=research_only`、
+  `pit_assertion=not_asserted`、`pit_eligible=false`。显式 symbols **不得**因此被读成历史 Universe PIT 合格；
+  bar 读取仍走 data 的 `ReadBarsAsOf`（ADR-049）。字段本身就是这层声明，而不是旁注。
+- 逐票 `status` ∈ `included` / `not_yet_listed` / `delisted` / `unavailable`。**退市边界**是闭区间：
+  `as_of = delisted_on` 当天仍算在市，`as_of > delisted_on` 标 `delisted` 并**不入选**（退市后不得伪造成交）。
+- **缺 listing 数据不可判**：解析必须逐票对上 `market.stocks` 的 `list_date` / `delist_date`；缺行、上市日
+  `NULL`、或与 spec 窗口不一致 ⇒ 该票 `unavailable`、整体 `status=incomplete`。HTTP 仍是 200（明确状态，
+  不是请求错误），但 `symbols` 里**不含**该票——绝不放行，也不回「空票池成功」。
+- `unavailable` 与 G4 的 `environment_failed` 分属两层：前者是「数据不可判」（本端点 200 + 逐票状态），
+  后者是依赖故障的结论口径（本端点遇到 PG 不可达仍是 503 `dependency_unavailable`）。
+- 库层 CHECK 把诚实口径钉死：`registration_mode` / `evidence_eligibility` / `pit_assertion` 三列只接受
+  M0 的单一取值，绕过 Go 直接 INSERT 也会被 PG 拒（`ck_universe_specs_*`）。
+
+**鉴权**：登记 = `service` + `admin`（与 `POST /ingest/points` 同档的内部写）；读回与 resolve = 数据面读档位
+（`service` / `viewer` / `trader` / `admin`）。未接线（无 PG）⇒ 503 `dependency_unavailable`，不返回空登记。
+
 ## 2. 错误码与 fail-closed 语义
 
 > **本表是目标契约，不是现状**（2026-10-21 实测订正）。逐个哨兵的**真实定义处、执法函数与 HTTP 映射**在
@@ -251,6 +303,11 @@ httpapi: route="GET /datasets/resolve" status=200 dur_ms=3.412318
 | `store.ErrDependencyUnavailable` | ✅ 2026-11-07（G4，`internal/store/availability.go`） | PG 拨号失败 / SQLSTATE `08` 连接异常 / 连接或语句超时 / 查询中途断开 | 503 `dependency_unavailable`；**可退避重试**，恢复后同一进程自愈。只包连接层，坏 SQL 仍是 500 |
 | `store.ErrInvalidPoint` | ✅（`internal/store/write.go`） | 载荷字段类型不对（如数值列给了字符串） | 400 `invalid_point`；单行折跳计入 `skipped`，与整批拒收分得开 |
 | `serving.ErrEvidenceNotFound` | ✅ 2026-11-12（ADR-0010） | 按 `content_hash` 取证据归档，库里没有这一条 | 404 `evidence_not_found`；「未摄取」是明确状态，UI 据此标注「未摄取，不编造引用」，**不许 500** |
+| `universe.ErrUnknownField` / `ErrUnknownEnum` / `ErrInvalidVersion` | ✅ 2026-12-06（V3 M0 `UniverseSpec`，`internal/universe/errors.go`） | 登记请求严格解码命中未登记字段 / 枚举不在 M0 词表 / `version != v1` | 400 `unknown_field` / `unknown_enum` / `unknown_version`；服务端不猜、不补默认值 |
+| `universe.ErrHashMismatch` | ✅ 2026-12-06 | `content_hash` 缺失、不是 64 位小写 hex、或与 canonical 重算值不符 | 400 `hash_mismatch`；hash 是派生值不是自报值，**禁止**服务端补一个 |
+| `universe.ErrInvalidSpec` | ✅ 2026-12-06 | 形状不自洽（日期倒序 / members 与 symbols 不是同一集合 / 缺规则文本 / 成员窗口退市早于上市） | 400 `invalid_spec`；调用方按契约文本修 spec |
+| `universe.ErrInvalidAsOf` / `ErrAsOfOutOfRange` | ✅ 2026-12-06 | resolve 的 `as_of` 不是 `YYYY-MM-DD` / 落在 spec 生效区间外 | 400 `invalid_as_of` / `as_of_out_of_range`；不拿区间外的某天猜最近版本 |
+| `universe.ErrNotFound` / `ErrImmutable` / `ErrHashConflict` / `ErrIntegrity` | ✅ 2026-12-06 | `(id, version)` 未登记 / 同身份异内容 / 同 hash 异身份 / 库内 canonical 与列不符 | 404 `universe_not_found` / 409 `universe_immutable` / 409 `hash_conflict` / 500 `universe_integrity`；前三个是调用方/身份问题，最后一个是登记账被改坏 |
 | `evidence.ErrHashCollision` | ✅ 2026-11-12（ADR-0010） | 同 `content_hash` 已存在且 payload 不同（哈希实现错误或投毒） | 500 `internal`（未登记哨兵走 500）；不覆盖旧值，不重试成成功 |
 | 未登记的失败 | —— | 上面都没命中 | 500 `internal`：**不把未知失败伪装成 4xx**（分诊表在 `assembly.WireError`，新增哨兵必须同批登记，否则红在 `TestWireErrorCoversEveryWriteFailure`） |
 

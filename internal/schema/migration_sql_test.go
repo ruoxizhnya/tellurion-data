@@ -46,6 +46,9 @@ var newTablesAllowlist = []string{
 	// market.overnight_indicators：2026-12-01 D-20（I-V32.P1）的隔夜指标表，
 	// 建表即在 market；写进 down.sql 会让回滚把指标搬回 public。
 	"market.overnight_indicators",
+	// market.universe_specs：2026-12-06 V3 M0 UniverseSpec 的不可变版本账，
+	// 建表即在 market；它从未在 public 存在过，写进 down.sql 会让回滚把登记账搬走。
+	"market.universe_specs",
 }
 
 // migrationScriptNames 是必须与 TableNames() 对账的三份 X1d 脚本。

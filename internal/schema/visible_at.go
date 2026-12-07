@@ -65,6 +65,7 @@ var cSetExemptions = []struct {
 	{"ingest.sync_jobs", "作业状态，不是数据"},
 	{"ingest.sync_schedules", "调度配置，不是数据"},
 	{"ingest.data_migrations", "迁移留痕，不是数据"},
+	{"universe_specs", "研究协议登记元数据，不是观测数据流；写面走专用不可变登记端口，不走 BulkInsert"},
 }
 
 // ASetTables 返回 A 集表名（拷贝，防调用方改动）。

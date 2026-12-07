@@ -70,5 +70,6 @@ func TableNames() []string {
 		"market.term_structure_points",
 		"market.top_list",
 		"market.trading_calendar",
+		"market.universe_specs",
 	}
 }

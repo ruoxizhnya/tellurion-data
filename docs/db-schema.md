@@ -1,7 +1,7 @@
 ---
 status: active
-last-verified: 2026-12-01
-verified-by: 2026-12-01 D-20（隔夜指标源）落地：新增 `market.overnight_indicators`（`usd_cnh` / `us10y` / `a50` / `vix`，`source` 参与身份），`TableNames()` 32 → 33，新增 §1.8 与 §9.2 一行（⏸ 零写者）；盘前三态口径归 `internal/ingest/overnight.go`（海外一律「未覆盖」，ADR-049 D5）；此前：2026-12-01 D-15（数据宽度补项）落地：新增 `market.margin_trading` / `market.share_unlock` / `market.share_pledge` / `market.etf_shares` 四表与 `market.daily_basic` 三列（`total_share` / `float_share` / `free_share`，幂等 `ADD COLUMN`），`TableNames()` 28 → 32，新增 §1.7 与 §9.2 四行（⏸ 零写者），宽度矩阵见 `reports/v2/E-V16-1/width-matrix.csv`；此前：2026-12-01 D-14（ADR-050 合约/条款四类型）落地：新增 `market.contracts` / `market.term_structure_points` / `market.clause_states` 与 `market.stocks` 四列，`TableNames()` 25 → 28，新增 §1.6 与 §9.2 三行；此前：2026-11-30 as-built 对账：订正 §9.4 历史句的"22 张"为"X1d 当时 22 张，此后新增 3 张，现为 25 张"；此前：2026-11-30 文档复核（新增 v2 目标指针 / 目标增量节与本次治理修复；仅文档复核，未重验代码现状）；此前：裁决 ⑰ 施工 —— `market.index_daily` 撤认领：本仓 `internal/schema` 的 DDL / `TableNames()` 条目 / C 集豁免三处删除，`TableNames()` 23 → 22 张，新增守卫 `TestIndexDaily_IsNotOwnedByThisRepo`；§1.1 / §6.2 / §7 / §8 同步订正。真 PG 重放腿复跑（`TestSchemaReplay_TwoRunsLeaveShapeUnchanged` PASS）
+last-verified: 2026-12-06
+verified-by: 2026-12-06 V3.0 M0 `UniverseSpec` owner 落地：新增 `market.universe_specs`（不可变版本账，主键 `(universe_id, version)` + `content_hash` 唯一；`canonical TEXT` 为内容真源，派生列 `registration_mode/evidence_eligibility/pit_assertion` 由库层 CHECK 钉在 `retrospective_replay/research_only/not_asserted`），`TableNames()` 33 → 34，新增 §1.9 与 §9.1 一行；此前：2026-12-01 D-20（隔夜指标源）落地：新增 `market.overnight_indicators`（`usd_cnh` / `us10y` / `a50` / `vix`，`source` 参与身份），`TableNames()` 32 → 33，新增 §1.8 与 §9.2 一行（⏸ 零写者）；盘前三态口径归 `internal/ingest/overnight.go`（海外一律「未覆盖」，ADR-049 D5）；此前：2026-12-01 D-15（数据宽度补项）落地：新增 `market.margin_trading` / `market.share_unlock` / `market.share_pledge` / `market.etf_shares` 四表与 `market.daily_basic` 三列（`total_share` / `float_share` / `free_share`，幂等 `ADD COLUMN`），`TableNames()` 28 → 32，新增 §1.7 与 §9.2 四行（⏸ 零写者），宽度矩阵见 `reports/v2/E-V16-1/width-matrix.csv`；此前：2026-12-01 D-14（ADR-050 合约/条款四类型）落地：新增 `market.contracts` / `market.term_structure_points` / `market.clause_states` 与 `market.stocks` 四列，`TableNames()` 25 → 28，新增 §1.6 与 §9.2 三行；此前：2026-11-30 as-built 对账：订正 §9.4 历史句的"22 张"为"X1d 当时 22 张，此后新增 3 张，现为 25 张"；此前：2026-11-30 文档复核（新增 v2 目标指针 / 目标增量节与本次治理修复；仅文档复核，未重验代码现状）；此前：裁决 ⑰ 施工 —— `market.index_daily` 撤认领：本仓 `internal/schema` 的 DDL / `TableNames()` 条目 / C 集豁免三处删除，`TableNames()` 23 → 22 张，新增守卫 `TestIndexDaily_IsNotOwnedByThisRepo`；§1.1 / §6.2 / §7 / §8 同步订正。真 PG 重放腿复跑（`TestSchemaReplay_TwoRunsLeaveShapeUnchanged` PASS）
 ---
 
 # DB Schema — tellurion-data
@@ -69,6 +69,20 @@ verified-by: 2026-12-01 D-20（隔夜指标源）落地：新增 `market.overnig
 > （不给 true/false），境内日历指标 ⇒「可见」。阈值判定归 risk（`I-V32.P2`），不在本仓。
 > 表本身本轮**零写者**（§9.2），取数与写面另单。
 
+### 1.9 研究协议登记（V3.0 M0 `UniverseSpec`，2026-12-06）
+
+| 真实表 | 内容 |
+|---|---|
+| `universe_specs` | `UniverseSpec` 的不可变版本账：`universe_id` / `version` / `content_hash` / `canonical TEXT` / `registration_mode` / `evidence_eligibility` / `pit_assertion` / `created_at`；主键 `(universe_id, version)`，`content_hash` 唯一 |
+
+> **口径（设计 `tellurion-docs:docs/design/v3-0-m0-implementation-design.md` §4.2）**：
+> 本表是 **data owner** 的登记账，只插不改——没有 `updated_at`、没有 UPDATE 端点，修订只能新版本；
+> `canonical` 是 contracts/research 产出的规范字节（不含 `content_hash`），读面必须重算并逐字节对拍。
+> 派生列只是 SQL 层可见性，库层 CHECK 把 M0 的诚实口径钉死：
+> `registration_mode='retrospective_replay'`、`evidence_eligibility='research_only'`、
+> `pit_assertion='not_asserted'`。显式 50 票名单**不是**历史 Universe PIT 合格，bar 读取仍走
+> `ReadBarsAsOf`（ADR-049）。本表不建通用研究平台：`ResearchSpec` / `LabelSpec` / `ResearchProtocol`
+> 分别归 orchestration / analytics，不在本仓复制。
 
 ### 1.2 基本面
 
@@ -81,7 +95,7 @@ verified-by: 2026-12-01 D-20（隔夜指标源）落地：新增 `market.overnig
 
 ### 1.3 因子（不属本仓）
 
-> **归属现状（2026-11-11 订正；2026-11-12 增至 25 张；2026-12-01 ADR-050 增至 28 张；同日 D-15 宽度补项增至 32 张、D-20 隔夜指标增至 33 张）**：本仓 `internal/schema/schema.go` 的 `TableNames()` 实测 **33 张表**（`market` 29 + `ingest` 4），全部是 `ingest.*` / `market.*`，**不含任何 `factor_*`**。下表列的是因子域的历史/目标说明，**不是本仓物理表清单**；这些表的物理 DDL 与写者今天都在 `tellurion`（core）的 `public` schema。
+> **归属现状（2026-11-11 订正；2026-11-12 增至 25 张；2026-12-01 ADR-050 增至 28 张；同日 D-15 宽度补项增至 32 张、D-20 隔夜指标增至 33 张；2026-12-06 M0 `UniverseSpec` 登记账增至 34 张）**：本仓 `internal/schema/schema.go` 的 `TableNames()` 实测 **34 张表**（`market` 30 + `ingest` 4），全部是 `ingest.*` / `market.*`，**不含任何 `factor_*`**。下表列的是因子域的历史/目标说明，**不是本仓物理表清单**；这些表的物理 DDL 与写者今天都在 `tellurion`（core）的 `public` schema。
 
 | 表 | 内容与今天的 owner |
 |---|---|
@@ -298,12 +312,12 @@ verified-by: 2026-12-01 D-20（隔夜指标源）落地：新增 `market.overnig
 
 ## 9. 逐表 writer / reader 清单（SVC-DATA-G3 ③，2026-11-10）
 
-> **表名口径** = `internal/schema.TableNames()` 的 **33 张**（`market` 29 + `ingest` 4）。
+> **表名口径** = `internal/schema.TableNames()` 的 **34 张**（`market` 30 + `ingest` 4）。
 > **取证方式**：本仓写者/读方逐条点名 `internal/store`、`internal/sync`、`internal/schema` 的 SQL 常量与端口实现；core 侧实测
-> `git grep -nE '(INSERT INTO|UPDATE|DELETE FROM|TRUNCATE)[[:space:]]+(market|ingest)\.' -- '*.go' ':!*_test.go'` ⇒ 唯一命中 `pkg/storage/index_daily.go:31`（`market.index_daily`，**不属本仓 33 张**）。
+> `git grep -nE '(INSERT INTO|UPDATE|DELETE FROM|TRUNCATE)[[:space:]]+(market|ingest)\.' -- '*.go' ':!*_test.go'` ⇒ 唯一命中 `pkg/storage/index_daily.go:31`（`market.index_daily`，**不属本仓 34 张**）。
 > core `cmd/data` / `pkg/data` 已于 `a96d836`（2026-11-08）整体删除；`Test-Path cmd/data` / `Test-Path pkg/data` 均为 False。
 
-### 9.1 有本仓写者的表（21 张）
+### 9.1 有本仓写者的表（22 张）
 
 | 表 | 本仓写者 | 本仓读方 |
 |---|---|---|
@@ -328,6 +342,7 @@ verified-by: 2026-12-01 D-20（隔夜指标源）落地：新增 `market.overnig
 | `ingest.sync_jobs` | `internal/sync`（`PGStore`，11 条作业/排程端点） | 同左（`GET /api/sync/jobs*`） |
 | `ingest.sync_schedules` | 同上 | 同上 |
 | `ingest.raw` | `store.EvidenceStore.Put`（`POST /api/ingest/raw`；单写者 = 本仓；`ON CONFLICT (content_hash) DO NOTHING`，冲突内容比对） | `GET /api/evidence/{content_hash}`、`GET /api/evidence`；保留期清理 `PurgeExpired`（§9.5） |
+| `market.universe_specs` | `store.UniverseSpecStore.Register`（`POST /internal/research/universes`；**只插不改**：同身份异内容 409、同 hash 异身份 409、同身份同 hash 幂等） | `store.UniverseSpecStore.Get`（`GET /internal/research/universes/{id}/{version}`）、`POST .../resolve`（按 `as_of` 解析成员；缺 listing 数据标 `unavailable`，不默认放行） |
 
 > 参考数据的解析契约（`stock_basic` / `trade_cal` 字段形状、缺列 fail-closed）由 `internal/sync/reference_contract_test.go` + `testdata/*.json` 钉住；2026-11-11 已用 `TUSHARE_TOKEN` 线上核对（L 5580 行 / D 343 行 / `trade_cal` 4 列），**未**走过生产部署后的作业级写入。
 

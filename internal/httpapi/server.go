@@ -24,6 +24,7 @@ import (
 	"tellurion-data/internal/serving"
 	"tellurion-data/internal/store"
 	"tellurion-data/internal/sync"
+	"tellurion-data/internal/universe"
 )
 
 // maxIngestBodyBytes 是投点请求体的字节上限。它与
@@ -36,18 +37,21 @@ const maxIngestBodyBytes = 8 << 20
 // 所有业务端点都过鉴权闸（裁-15）；`/healthz` 与 `/readyz` 是公开探针（G1），
 // 不鉴权、不限流。
 type Server struct {
-	agg        *serving.Aggregator
-	points     *assembly.Writer
-	legacy     serving.LegacyReader
-	declared   serving.DeclaredReader
-	evidence   EvidenceArchive
-	exports    serving.ExportStore
-	sync       syncjob.Store
-	runtime    SyncRuntime
-	authorizer Authorizer
-	readiness  func(context.Context) error
-	available  func() bool
-	limiter    *rateLimiter
+	agg      *serving.Aggregator
+	points   *assembly.Writer
+	legacy   serving.LegacyReader
+	declared serving.DeclaredReader
+	evidence EvidenceArchive
+	exports  serving.ExportStore
+	sync     syncjob.Store
+	runtime  SyncRuntime
+	// V3 M0 UniverseSpec owner：登记面（写） + 上市窗口（解析只读）。
+	universeSpecs   UniverseSpecRegistry
+	universeWindows UniverseListingWindows
+	authorizer      Authorizer
+	readiness       func(context.Context) error
+	available       func() bool
+	limiter         *rateLimiter
 }
 
 // Option 按需装配可选面（鉴权闸、写面装配、就绪检查、限流）。
@@ -197,6 +201,13 @@ func (s *Server) routes() []routeSpec {
 		{"DELETE /api/sync/schedules/{id}", s.handleDeleteSchedule},
 		{"POST /api/sync/schedules/{id}/toggle", s.handleToggleSchedule},
 		{"POST /api/sync/schedules/{id}/run", s.handleRunScheduleNow},
+
+		// ── V3 M0 UniverseSpec owner（2026-12-06，`research_universe.go`）──
+		// 内部登记面：不可变版本账，hash 校验；resolve 恒回研究口径
+		// （retrospective_replay / research_only / pit_assertion=not_asserted）。
+		{"POST /internal/research/universes", s.handleRegisterUniverse},
+		{"GET /internal/research/universes/{id}/{version}", s.handleGetUniverse},
+		{"POST /internal/research/universes/{id}/{version}/resolve", s.handleResolveUniverse},
 	}
 }
 
@@ -534,6 +545,20 @@ var sentinelCodes = []struct {
 	{syncjob.ErrJobNotCancellable, http.StatusConflict, "job_not_cancellable"},
 	{syncjob.ErrJobNotRetryable, http.StatusConflict, "job_not_retryable"},
 	{syncjob.ErrInvalidParams, http.StatusBadRequest, "invalid_parameter"},
+	// V3 M0 UniverseSpec owner（`research_universe.go`）：
+	// 形状错误 400；身份冲突 409；库内 canonical/hash 不符 500。
+	// `unknown_version` 是 M0 的 version 词表拒绝（设计 §3.3：只接受 v1）。
+	{universe.ErrUnknownField, http.StatusBadRequest, "unknown_field"},
+	{universe.ErrUnknownEnum, http.StatusBadRequest, "unknown_enum"},
+	{universe.ErrInvalidVersion, http.StatusBadRequest, "unknown_version"},
+	{universe.ErrHashMismatch, http.StatusBadRequest, "hash_mismatch"},
+	{universe.ErrInvalidSpec, http.StatusBadRequest, "invalid_spec"},
+	{universe.ErrInvalidAsOf, http.StatusBadRequest, "invalid_as_of"},
+	{universe.ErrAsOfOutOfRange, http.StatusBadRequest, "as_of_out_of_range"},
+	{universe.ErrNotFound, http.StatusNotFound, "universe_not_found"},
+	{universe.ErrImmutable, http.StatusConflict, "universe_immutable"},
+	{universe.ErrHashConflict, http.StatusConflict, "hash_conflict"},
+	{universe.ErrIntegrity, http.StatusInternalServerError, "universe_integrity"},
 }
 
 func writeError(w http.ResponseWriter, err error) {

@@ -110,6 +110,11 @@ func TestAllDataRoutesFailClosedWhenDependencyUnavailable(t *testing.T) {
 		{http.MethodPost, "/api/sync/schedules/1/run", ""},
 		{http.MethodGet, "/api/sync/workers", ""},
 		{http.MethodGet, "/api/sync/scheduler/stats", ""},
+		// V3.0 M0 UniverseSpec owner（2026-12-06）：三条内部研究面在依赖不可用时
+		// 也必须是 503，而不是「空登记」或 400。
+		{http.MethodPost, "/internal/research/universes", `{}`},
+		{http.MethodGet, "/internal/research/universes/u1/v1", ""},
+		{http.MethodPost, "/internal/research/universes/u1/v1/resolve", `{"as_of":"2025-01-02"}`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.method+" "+tc.path, func(t *testing.T) {

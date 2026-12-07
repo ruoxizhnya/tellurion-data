@@ -79,6 +79,14 @@ var servedPolicy = kithttp.MustNewPolicy(map[string]kithttp.Rule{
 	"DELETE /api/sync/schedules/{id}":      {Roles: []string{"admin"}},
 	"POST /api/sync/schedules/{id}/toggle": {Roles: []string{"admin"}},
 	"POST /api/sync/schedules/{id}/run":    {Roles: []string{"trader", "admin"}},
+
+	// ── V3 M0 UniverseSpec owner（2026-12-06，`research_universe.go`）──
+	// 登记是内部写面：与 `POST /ingest/points` 同一档位（service + admin），
+	// 不给 viewer/trader。读回与 resolve 是只读面（resolve 虽是 POST，但只
+	// 承载 as_of 查询参数、不写库），档位与数据面读一致。
+	"POST /internal/research/universes":                        {Roles: []string{"service", "admin"}},
+	"GET /internal/research/universes/{id}/{version}":          {Roles: []string{"service", "viewer", "trader", "admin"}},
+	"POST /internal/research/universes/{id}/{version}/resolve": {Roles: []string{"service", "viewer", "trader", "admin"}},
 })
 
 // legacyREV17 是 core `cmd/data/route_policy.go`（REV-17）的**逐条移植**，

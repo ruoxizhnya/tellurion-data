@@ -10,7 +10,7 @@ const marketSchema = "market"
 // `migrationStatements()`，2026-10-24 实测），只把无前缀表换到 `market.`。
 // 不新增列、不改类型——语义变更属另一个单，不夹在归属迁移里做。
 func MarketStatements() []string {
-	return append([]string{
+	return append(append([]string{
 		`CREATE SCHEMA IF NOT EXISTS market`,
 
 		// 标的（内外部代码映射）
@@ -491,5 +491,5 @@ func MarketStatements() []string {
 			UNIQUE (indicator_code, trade_date, source)
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_overnight_indicators_date ON market.overnight_indicators (trade_date DESC)`,
-	}, contractStatements()...)
+	}, contractStatements()...), ResearchStatements()...)
 }

@@ -312,8 +312,9 @@ func TestTableNames_MatchCreateStatements(t *testing.T) {
 	// +market.contracts / +market.term_structure_points / +market.clause_states）
 	// 后为 28 张；同日 D-15 宽度补项（+market.margin_trading / +market.share_unlock /
 	// +market.share_pledge / +market.etf_shares）后为 32 张；同日 D-20 隔夜指标
-	// （+market.overnight_indicators）后为 33 张。
-	require.Len(t, TableNames(), 33)
+	// （+market.overnight_indicators）后为 33 张；2026-12-06 M0 UniverseSpec
+	// （+market.universe_specs）后为 34 张。
+	require.Len(t, TableNames(), 34)
 
 	declared := make(map[string]struct{})
 	for _, n := range TableNames() {
