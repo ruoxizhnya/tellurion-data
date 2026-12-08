@@ -16,7 +16,6 @@ import (
 type fakeReferenceTransport struct {
 	stocks       []market.Stock
 	days         []ingest.TradingDay
-	rows         []ingest.IndexWeightRow
 	snapshots    []ingest.IndexWeightSnapshot
 	snapshot     ingest.IndexWeightSnapshot
 	fundamentals []market.Fundamental
