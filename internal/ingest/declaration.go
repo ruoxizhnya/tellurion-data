@@ -67,6 +67,13 @@ type SchemaField struct {
 	// Scale 是「源单位 → 规范单位」的换算系数；<=0 视为不换算（与 SourceUnit 留空同义）。
 	// 模块必须用 Convert 换算，不许在 adapter 里另写常数。
 	Scale float64
+	// UnitFromRow 声明「这一列的单位不固定，随行携带」——载体是同 schema 里
+	// 另一列（`unit`，必须是必填 string）。宏观序列是典型场景：CPI 是百分数、
+	// PMI 是指数点、M2 是亿元、汇率是报价，单值枚举表达不了。
+	//
+	// 它与 Unit 互斥：设了 UnitFromRow 就不能再声明 Unit/SourceUnit/Scale
+	// （又说「随行」又说「固定」是自相矛盾），注册门会拒收。
+	UnitFromRow bool
 }
 
 // DataSchema 声明某个数据类型在 wire 上的字段形状。

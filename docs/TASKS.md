@@ -54,6 +54,15 @@ verified-by: 2026-12-01 `DATA-READ-SPEC-REGISTRY` 收口（读面形状声明化
 - **⑤ 证据**：全量 `go build` / `go vet` / `go test ./...`（含真库临时 schema 腿）绿，覆盖率 69.7%（门 54%）；破坏验证在**独立 worktree** 做，三条均实测转红：（a）去掉单位白名单 → `TestUnitGate_*` 红；（b）换算改回不读声明 → `TestAltfeed_VolumeFollowsDeclaredScale` 红；（c）把「源未声明」默认成 `share` → 第三态用例红。
 - **⑥ 边界与残留 / 不做的后果**：`usd` 仍对价格/金额类放行（全球行情本就美元计价）；「入库后用量价关系反推单位」属质量门，另立单。**不做的后果**：单位写错要等数据进库、被拿去做加权/成交额计算时才暴露，期间数据「形状对、量级错」，混进快照后读面分辨不出。
 
+### DATA-MACRO-UNIT-ROW · `TUSHARE_TOKEN` 有值时 data-service 拒起：宏观 `value` 单位随行 [P0] ✅ 2026-12-08
+
+- **① 背景与依据**：真栈验收（`tellurion:docs/reviews/2026-12-08/v3-0-closure.md` §9.6）实测：`TUSHARE_TOKEN` 有值时 data-service 启动即退出——`DATA-SCHEMA-UNIT-GATE`（`759b7b3`）要求必填数值列声明单位，而 `tushare_macro.macro_series.value` 是必填 float 却未声明。既有用例全走 `Transports{}`（关闸态），只记 warning，所以 CI 一直是绿的；**启用态（token 有值）从未被覆盖**。
+- **② 落点**：`internal/ingest/declaration.go`（`SchemaField` 增 `UnitFromRow`）、`internal/ingest/units.go`（新增 `validateUnitFromRow` + `dataTypeUnitColumn`；`ErrUnitUndetermined` 文案给出第三条修法）、`internal/ingest/tushare_macro_adapter.go`（`value` 声明 `UnitFromRow: true`、`unit` 由可选改必填）、新增 `internal/ingest/units_enabled_test.go`（启用态回归 + 四条声明自洽用例）。
+- **③ 判据**：`TestRegisterConnectors_EnabledPathsPassUnitGate`（生产可装配形态注册不报错，且待补列只剩关闸的 mootdx）、`TestTushareMacro_ValueDeclaresUnitSourceRow`（`value` 无静态单位但 `UnitFromRow`，`unit` 必填）、`TestUnitGate_UnitFromRowAcceptsCarriedUnit`、`TestUnitGate_UnitFromRowRejectsMissingCarrier`、`TestUnitGate_UnitFromRowRejectsOptionalOrNonStringCarrier`、`TestUnitGate_UnitFromRowRejectsStaticUnitToo`。
+- **④ 裁决/口径**：「单位随行」是一等声明，不是豁免：数值列必须显式写 `UnitFromRow`，同 schema 必须有一列必填 string 的 `unit` 承载每行单位；与 `Unit`/`SourceUnit`/`Scale` **互斥**（又说随行又说固定 = 自相矛盾，拒收）。宏观序列的单位确实随指标而变（CPI/PPI 是 `%`、PMI 是指数点、M2 是亿元、汇率是报价），**不许**为了过闸编一个静态单位，也不许留空（留空 = 第三态「源没声明」）。
+- **⑤ 证据**：先红后绿——红是事故原样（`tushare_macro.macro_series.value is required but declares no unit`），绿后全仓 `go build ./...` / `go vet ./...` / `go test ./... -count=1` 全 0；真栈复现修复：`TUSHARE_TOKEN=startup-gate-dummy docker compose … up -d --no-deps --force-recreate data-service` ⇒ `Healthy`、`/healthz` 200（修复前同一条命令是 `data-service wiring failed: … undetermined`）。破坏验证在**独立 worktree** 做，两条实测转红后逐字节还原复绿：(a) 把 macro `value` 改回「必填无单位」⇒ 启用态回归 + 声明用例红；(b) 让 `if field.UnitFromRow` 直接 `continue`（跳过校验）⇒ 三条拒收用例红。
+- **⑥ 边界与残留（如实）**：① `unit` 由可选改必填只收紧**声明面**——`.Required` 全仓只被注册门与声明用例读取（`grep -n '\.Required' internal/` 可复核），运行期写入/读面行为不变；上游若真的返回空单位，落库仍是空串，读面应按「未披露」处理，属既有口径。② **mootdx 启用前仍会撞同一道门**：`mootdx.ohlcv_minute.volume` / `ohlcv_daily.volume` 仍是「必填无声明」（关闸态只是 warning），补声明需要真实源的单位口径，属 `DATA-MOOTDX` ⏸ 的重开条件，本单不猜。③ core 侧文档 `tellurion:docs/STACK-TEST-PREREQ.md` §4.6 记的是「规避姿势」，本节落地后该规避可以不再使用（文档保留作为历史与分诊依据）。
+
 ### DATA-CONTRACTS-PIN-V017 · 升 contracts pin 到 v0.17.0：`MarketCap` / `OutDate` 可缺失语义改通 [P0] ✅ 2026-12-01
 
 - **① 背景与依据**：contracts `v0.17.0`（CONTRACTS-REQ-02）把「拿不到」与「零值」分开：`market.Stock.MarketCap` → `*float64`（AD-7）、`market.IndexConstituent.OutDate` → `*time.Time`（AD-11）；同批 `dataprotocol.UnifiedDataPoint.VisibleAt` 也改为 `*time.Time`（闸门未填写 ≠ 可见于零时刻）。

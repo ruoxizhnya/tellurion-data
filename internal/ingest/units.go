@@ -133,11 +133,17 @@ func validateDataSchemaUnits(connector, dataType string, schema DataSchema, enab
 			continue
 		}
 		unit := strings.TrimSpace(field.Unit)
+		if field.UnitFromRow {
+			if err := validateUnitFromRow(connector, dataType, schema, field); err != nil {
+				return nil, err
+			}
+			continue
+		}
 		if unit == "" {
 			if field.Required {
 				if enabled {
 					// 第三态（源没声明）+ 能出网：拒收。不许默认成 share / yuan。
-					return nil, fmt.Errorf("%w: %s.%s.%s is required but declares no unit (undetermined; refusing to default to share/yuan — declare Unit+SourceUnit+Scale, or drop the column)",
+					return nil, fmt.Errorf("%w: %s.%s.%s is required but declares no unit (undetermined; refusing to default to share/yuan — declare Unit+SourceUnit+Scale, declare UnitFromRow with a required `unit` column, or drop the column)",
 						ErrUnitUndetermined, connector, dataType, field.Name)
 				}
 				warnings = append(warnings, fmt.Sprintf("%s.%s.%s: unit undetermined (connector disabled; declare Unit+SourceUnit+Scale before enabling)",
@@ -147,7 +153,7 @@ func validateDataSchemaUnits(connector, dataType string, schema DataSchema, enab
 			continue
 		}
 		if !unitValues[unit] {
-			return nil, fmt.Errorf("%w: %s.%s.%s declares unit %q (allowed: yuan/share/percent/usd)",
+			return nil, fmt.Errorf("%w: %s.%s.%s declares unit %q (allowed: yuan/share/percent/usd/count)",
 				ErrUnitInvalid, connector, dataType, field.Name, unit)
 		}
 		if allowed, ok := fieldUnitRules[field.Name]; ok && !unitIn(unit, allowed) {
@@ -169,6 +175,39 @@ func validateDataSchemaUnits(connector, dataType string, schema DataSchema, enab
 	}
 	return warnings, nil
 }
+
+// validateUnitFromRow 校验「单位随行」这一声明自身是否成立（DATA-MACRO-UNIT-ROW）。
+//
+// 它只接受一种形态：数值列不声明静态单位 / 换算，且同一 schema 里有一列
+// `unit`（必填 string）真正承载每行的单位。三条都不许少——
+//   - 又写 UnitFromRow 又写 Unit/SourceUnit/Scale ⇒ 语义矛盾，拒收；
+//   - 没有 `unit` 载体列（或它可空）⇒ 单位重新变成「不可判」，拒收；
+//   - 载体列类型不是 string ⇒ 说不清单位，拒收。
+func validateUnitFromRow(connector, dataType string, schema DataSchema, field SchemaField) error {
+	if strings.TrimSpace(field.Unit) != "" || strings.TrimSpace(field.SourceUnit) != "" || field.Scale > 0 {
+		return fmt.Errorf("%w: %s.%s.%s declares UnitFromRow together with Unit/SourceUnit/Scale (a column cannot have both a per-row and a static unit)",
+			ErrUnitInvalid, connector, dataType, field.Name)
+	}
+	for _, candidate := range schema.Fields {
+		if strings.TrimSpace(candidate.Name) != dataTypeUnitColumn {
+			continue
+		}
+		if strings.ToLower(strings.TrimSpace(candidate.Type)) != "string" {
+			return fmt.Errorf("%w: %s.%s.%s declares UnitFromRow but the %q column is type %q (must be string)",
+				ErrUnitInvalid, connector, dataType, field.Name, dataTypeUnitColumn, candidate.Type)
+		}
+		if !candidate.Required {
+			return fmt.Errorf("%w: %s.%s.%s declares UnitFromRow but the %q column is optional (a missing unit is undetermined again)",
+				ErrUnitInvalid, connector, dataType, field.Name, dataTypeUnitColumn)
+		}
+		return nil
+	}
+	return fmt.Errorf("%w: %s.%s.%s declares UnitFromRow but schema has no %q column to carry the per-row unit",
+		ErrUnitInvalid, connector, dataType, field.Name, dataTypeUnitColumn)
+}
+
+// dataTypeUnitColumn 是「单位随行」的载体列名。
+const dataTypeUnitColumn = "unit"
 
 func isNumericFieldType(fieldType string) bool {
 	switch strings.ToLower(strings.TrimSpace(fieldType)) {

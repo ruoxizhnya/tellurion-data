@@ -59,8 +59,13 @@ func (a *TushareMacroAdapter) Schema(dataType string) (DataSchema, error) {
 			{Name: "indicator", Type: "string", Required: true},
 			{Name: "freq", Type: "string", Required: true},
 			{Name: "obs_date", Type: "date", Required: true},
-			{Name: "value", Type: "float", Required: true},
-			{Name: "unit", Type: "string", Required: false},
+			// value 的规范单位随指标而变（CPI/PPI 是 %、PMI 是指数点、M2 是亿元、
+			// 汇率是报价），单值枚举表达不了。口径是**单位随行**：每行在 `unit`
+			// 列自带单位，value 因此显式声明 UnitFromRow 而不是编一个静态单位
+			// （DATA-MACRO-UNIT-ROW，2026-12-08 真栈事故后的裁决）。
+			{Name: "value", Type: "float", Required: true, UnitFromRow: true},
+			// unit 是「单位随行」的载体列，必须必填——可空则单位重新变成不可判。
+			{Name: "unit", Type: "string", Required: true},
 			{Name: "source", Type: "string", Required: true},
 			{Name: "as_of", Type: "datetime", Required: true},
 			// D-20（I-V32.P1）隔夜指标的标准编码（usd_cnh / us10y / a50 / vix，
