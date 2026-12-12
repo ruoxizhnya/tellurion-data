@@ -14,6 +14,7 @@ calls: []
 called-by:
   - tellurion
   - tellurion-agent
+  - tellurion-analytics
 
 truth:
   readme: README.md
@@ -26,13 +27,13 @@ truth:
   tasks: docs/TASKS.md
 
 status: evergreen
-last-verified: 2026-11-11
-verified-by: 2026-11-11 实读 README / AGENTS / ARCHITECTURE / api-schema / db-schema / dataflow / runbook / go.mod / deploy/compose.yaml；端口、端点数量、表数量均未写入
+last-verified: 2026-12-12
+verified-by: 2026-12-12 按 analytics 的 ANALYTICS_DATA_URL 与其 upstream 适配器复核入边（补入 tellurion-analytics），并按 ADR-038 回填因子派生表归属；其余字段沿用 2026-11-11 实读；端口、端点数量、表数量均未写入
 ---
 
 # 服务卡：tellurion-data
 
-> **一句话**：A 股数据面的唯一入口——取数、归一、可见时点闸门、落库与快照哈希；core 与 agent 只经 HTTP 访问它。
+> **一句话**：A 股数据面的唯一入口——取数、归一、可见时点闸门、落库与快照哈希；core、agent 与 analytics 只经 HTTP 访问它。
 >
 > `service` · `production` · `degrading` · `ruoxizhnya`
 
@@ -59,6 +60,7 @@ verified-by: 2026-11-11 实读 README / AGENTS / ARCHITECTURE / api-schema / db-
 |---|---|---|---|
 | `tellurion` | HTTP | 数据集解析 / 按 hash 取数 / 只读兼容面 / 作业与排程管理 | core 的行情读与同步路径降级或 503；core 进程本身不受影响 |
 | `tellurion-agent` | HTTP | AI 取数工具与交易日历 | AI 的数据类回答降级；核心交易链路不受影响 |
+| `tellurion-analytics` | HTTP | 读基准行情与数据集快照（数据集解析 + 按 hash 取数） | 分析端点 `503 dependency_unavailable`，fail-closed；主链路不受影响 |
 
 ### 它调用（出边）
 
@@ -91,7 +93,7 @@ verified-by: 2026-11-11 实读 README / AGENTS / ARCHITECTURE / api-schema / db-
 | 对外 HTTP | 数据集读面、只读兼容面、作业 / 排程、写面接缝 | `docs/api-schema.md` |
 
 > 只写「拥有哪块」，不写表名清单、字段、端点数量。表级例外与撤认领记录见 `docs/db-schema.md` §1.1 / §7。
-> **未裁事项**：`factor_returns` / `ic_analysis` 的归属仍未裁决，本仓不认领、不迁入、不新增写者，见 `tellurion-docs:docs/design/ddd-boundary-review-2026-11-11.md` C3/D1。
+> **已裁（2026-11-11，ADR-038）**：`factor_returns` / `ic_analysis` 归 core，本仓不认领、不迁入、不新增写者。见 `tellurion-docs:docs/adr/adr-038-factor-derived-tables-ownership.md`。
 
 ## 6. 坏了怎么办
 
